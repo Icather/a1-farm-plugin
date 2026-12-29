@@ -1,4 +1,4 @@
-"""Private local desktop extension. No client or device is opened on import."""
+"""Local desktop extension. No client or device is opened on import."""
 
 VERSION = "1.0.0"
 
