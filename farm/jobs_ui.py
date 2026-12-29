@@ -4,16 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QEvent, Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QHeaderView,
+    QFrame,
+    QPushButton,
     QLineEdit,
     QTableWidget,
+    QStyle,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QWidget,
 )
+from . import ORDERS
+from .queue_summary import summarize
 from .matching import STATES, match, options
 from .widgets import (
     box,
@@ -32,6 +39,11 @@ from .widgets import (
     selected,
     spin,
     stamp,
+    total,
+    time_text,
+    mass_text,
+    decorate,
+    symbol,
     table,
 )
 
@@ -274,21 +286,58 @@ class Schedule(QDialog):
         self.accept()
 
 
+class StatusDelegate(QStyledItemDelegate):
+    """Paint a single, accessible state and its next step on separate lines."""
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        opt.widget.style().drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        painter.save()
+        try:
+            area = opt.rect.adjusted(6, 0, -5, 0)
+            painter.setClipRect(area)
+            title = area.adjusted(0, 1, 0, -area.height() // 2)
+            caption = area.adjusted(0, area.height() // 2 - 1, 0, -2)
+            ink = index.data(Qt.ForegroundRole)
+            painter.setPen(ink.color() if ink else QColor("#2f7064"))
+            font = opt.font
+            font.setPixelSize(12)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(title, Qt.AlignBottom | Qt.AlignLeft, "●  " + str(index.data() or ""))
+            font.setBold(False)
+            font.setPixelSize(11)
+            painter.setFont(font)
+            painter.setPen(QColor("#5c7786"))
+            text = QFontMetrics(font).elidedText(
+                str(index.data(Qt.UserRole) or ""), Qt.ElideRight, caption.width()
+            )
+            painter.drawText(caption, Qt.AlignTop | Qt.AlignLeft, text)
+        finally:
+            painter.restore()
+
+
 class QueueGrid(QTableWidget):
     moved = Signal(str, int)
 
     def __init__(self):
         super().__init__(0, 7)
-        self.setHorizontalHeaderLabels(["任务 / 盘号", "分配范围", "剩余", "运行", "选项", "申请人", "状态"])
+        self.setItemDelegateForColumn(6, StatusDelegate(self))
+        self.setHorizontalHeaderLabels(
+            ["任务 / 订单", "目标设备", "待打 / 总计", "在途", "打印前选项", "申请人", "状态与建议"]
+        )
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setShowGrid(False)
         self.setAlternatingRowColors(True)
-        self.verticalHeader().setDefaultSectionSize(49)
+        self.verticalHeader().setDefaultSectionSize(56)
+        self.horizontalHeader().setMinimumSectionSize(45)
         self.verticalHeader().setMinimumWidth(30)
         self.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        for j, width in enumerate((0, 116, 66, 59, 186, 82, 80)):
+        for j, width in enumerate((0, 145, 82, 52, 171, 76, 164)):
             if width:
                 self.setColumnWidth(j, width)
             else:
@@ -313,31 +362,104 @@ class QueuePage(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win, self.farm = win, win.farm
-        b = box(self, gap=11)
+        self.rows, self.summary, self.scopes = {}, {}, {}
+        self._jobs, self._names = [], {}
+        b = box(self, gap=10)
+        self.main_layout = b
         head = line(b)
-        label(head, "任务队列", "title")
+        label(head, "队列管理", "title")
         self.totals = label(head, "", "muted", 1)
-        button(head, "从文件库添加", lambda: win.page(1))
-        self.batch = button(head, "全部预检", self.plan_all, "primary")
+        self.inspect_devices = button(
+            head, "直连刷新", win.refresh, "link", tip="读取设备看板中所选的打印机，未选择时刷新全部"
+        )
+        self.add = decorate(button(head, "打印下单", win.open_order), "plus")
+        self.batch = decorate(button(head, "批量预检", self.plan_all, "primary"), "check", "#ffffff")
+        metrics = line(b, 10)
+        self.metric_values = {}
+        for key, title, icon, ink in (
+            ("pending", "待打份数", "layers", "#5163d8"),
+            ("ready", "本批可派", "send", "#087b69"),
+            ("active", "在途设备", "grid", "#2476bf"),
+            ("attention", "需处理", "alert", "#c77920"),
+        ):
+            tile = QFrame()
+            tile.setObjectName("sheet")
+            metrics.addWidget(tile, 1)
+            linebox = box(tile, horizontal=True, margin=0, gap=9)
+            linebox.setContentsMargins(13, 10, 12, 10)
+            pic = label(linebox, "")
+            pic.setPixmap(symbol(icon, ink, 34, tile=True))
+            col = box(gap=0)
+            linebox.addLayout(col, 1)
+            label(col, title, "muted")
+            self.metric_values[key] = label(col, "0", "number")
+            target = QPushButton(tile)
+            target.setCursor(Qt.PointingHandCursor)
+            target.setAccessibleName(title)
+            target.setToolTip(
+                {
+                    "attention": "筛选待清盘、待核准与需要核对的任务",
+                    "pending": "查看剩余份数，拖动任务调整优先级",
+                    "ready": "筛选当前可派发的任务",
+                    "active": "查看正在发送或等待清盘的任务",
+                }[key]
+            )
+            target.setStyleSheet(
+                "QPushButton{background:transparent;border:none;padding:0;border-radius:12px;}QPushButton:hover{background:rgba(49,128,129,10);border:1px solid #92c9c1;}QPushButton:focus{border:1px solid #279384;}"
+            )
+            target.clicked.connect(lambda _=False, k=key: self.show_scope(k))
+            self.scopes[key] = target
         toolbar = line(b)
-        self.query = QLineEdit()
-        self.query.setPlaceholderText("搜索任务、分组、申请人")
-        toolbar.addWidget(self.query, 1)
         self.scope = combo(
             toolbar,
             [
                 ("pending", "所有待打"),
+                ("ready", "本批可派"),
                 ("queued", "已排队"),
                 ("held", "待核准 / 暂缓"),
                 ("active", "在途设备"),
+                ("attention", "需处理"),
+                ("clear", "待清盘"),
+                ("retry", "失败待复核"),
                 ("all", "含历史记录"),
             ],
         )
-        self.note = label(toolbar, "拖动行可调整顺序", "muted")
+        self.scope.setMinimumWidth(140)
+        self.query = QLineEdit()
+        self.query.setAccessibleName("搜索订单和任务")
+        self.query.setPlaceholderText("搜索订单、盘名、申请人或备注")
+        self.query.setClearButtonEnabled(True)
+        self.query.setMaximumWidth(345)
+        self.query.addAction(QIcon(symbol("search", "#648093", 17)), QLineEdit.LeadingPosition)
+        toolbar.addWidget(self.query, 1)
+        toolbar.addStretch()
+        self.note = label(toolbar, "", "muted")
         self.grid = QueueGrid()
+        self.grid.setMinimumHeight(90)
         b.addWidget(self.grid, 1)
-        self.detail = label(b, "", "muted", wrap=True)
-        controls = line(b)
+        self.empty = QWidget(self.grid.viewport())
+        blank = box(self.empty, gap=5)
+        blank.addStretch()
+        glyph = label(blank, "")
+        glyph.setPixmap(symbol("layers", "#5666cc", 41, tile=True))
+        glyph.setAlignment(Qt.AlignCenter)
+        self.empty_title = label(blank, "", "caption")
+        self.empty_title.setAlignment(Qt.AlignCenter)
+        self.empty_info = label(blank, "", "muted")
+        self.empty_info.setAlignment(Qt.AlignCenter)
+        blank.addStretch()
+        self.empty.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.grid.viewport().installEventFilter(self)
+        details = card(b, margin=12, gap=5)
+        top = line(details)
+        self.reason = label(top, "", "caption", 1)
+        self.where = label(top, "", "key")
+        self.locate = button(top, "定位设备", self.focus_devices, "link")
+        self.detail = label(details, "", "muted", wrap=True)
+        self.order = label(details, "", "muted", wrap=True)
+        self.order.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.order.hide()
+        controls = line(b, 6)
         self.edit = button(controls, "编辑", self.edit_job)
         self.pin = button(controls, "置顶", lambda: self.move_selected(0))
         self.up = button(controls, "上移", lambda: self.shift(-1))
@@ -345,101 +467,284 @@ class QueuePage(QWidget):
         self.hold = button(controls, "暂缓", self.toggle)
         self.cancel = button(controls, "撤销剩余", self.cancel_job, "danger")
         controls.addStretch()
+        self.repeat = button(controls, "再打一单", self.reorder, "soft")
         self.send = button(controls, "预检此项", self.plan_one, "primary")
-        self.query.textChanged.connect(self.reload)
-        self.scope.currentIndexChanged.connect(self.reload)
+        self.query.textChanged.connect(self.apply_filter)
+        self.scope.currentIndexChanged.connect(self.apply_filter)
         self.grid.itemSelectionChanged.connect(self.update_detail)
         self.grid.cellDoubleClicked.connect(lambda *_: self.edit_job())
         self.grid.moved.connect(self.move)
-        self.rows = {}
+
+    def eventFilter(self, target, event):
+        if target is self.grid.viewport() and event.type() == QEvent.Resize:
+            self.empty.setGeometry(target.rect())
+            self.empty_info.setVisible(target.height() >= 103)
+        return super().eventFilter(target, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for target in self.scopes.values():
+            target.setGeometry(target.parentWidget().rect())
+            target.raise_()
+        compact = self.width() < 905
+        short = self.height() < 510
+        self.main_layout.setSpacing(6 if short else 10)
+        self.grid.verticalHeader().setDefaultSectionSize(46 if short else 56)
+        self.grid.setColumnHidden(4, compact)
+        self.grid.setColumnHidden(5, self.width() < 810)
+        self.note.setVisible(not compact)
+        self.totals.setVisible(not compact)
+        for i, width in [(1, 115 if compact else 145), (6, 126 if compact else 164)]:
+            self.grid.setColumnWidth(i, width)
+
+    def show_scope(self, key):
+        self.query.clear()
+        choose(self.scope, key)
+        self.reload()
+
+    def focus_jobs(self, keys):
+        if not keys:
+            return
+        self.show_scope("pending")
+        if keys[0] not in self.rows:
+            self.show_scope("all")
+        if keys[0] in self.rows:
+            select_rows(self.grid, keys[:1])
+            self.grid.scrollToItem(self.grid.item(list(self.rows).index(keys[0]), 0))
+            self.win.status.setText(f"已定位此单的 {len(keys)} 项任务，当前选中第一项。")
 
     def current(self):
         keys = selected(self.grid)
         return self.rows.get(keys[0]) if keys else None
 
     def reload(self, *_):
-        jobs = self.farm.store.jobs(history=self.scope.currentData() == "all")
-        devices = {d["id"]: d["name"] for d in self.farm.devices()}
-        self.totals.setText(
-            f"剩余 {sum(j['remaining'] for j in jobs)} 盘  ·  在途 {sum(j['running'] for j in jobs)} 台"
+        self._jobs = self.farm.store.jobs(history=True)
+        devices = self.farm.devices()
+        self._names = {d["id"]: d["name"] for d in devices}
+        self.summary = summarize(self.farm, self._jobs, devices)
+        waiting = [self.summary[j["id"]] for j in self._jobs if j["remaining"]]
+        pending = sum(j["remaining"] for j in self._jobs)
+        self.batch.setEnabled(any(j["remaining"] and j["state"] == "queued" for j in self._jobs))
+        self.batch.setToolTip("按当前队列优先级检查全部任务，每台空闲设备最多分配一盘")
+        uses_orders = bool(self.win.context and self.win.context.available(ORDERS))
+        self.add.setText("打印下单" if uses_orders else "从切片库添加")
+        self.metric_values["pending"].setText(str(pending))
+        self.metric_values["ready"].setText(str(sum(s["ready"] for s in waiting)))
+        self.metric_values["active"].setText(str(sum(j["running"] for j in self._jobs)))
+        self.metric_values["attention"].setText(
+            str(sum(s["state"] in ("attention", "clear", "held") for s in self.summary.values()))
         )
+        if self.win.context:
+            self.win.context.badge(pending)
+        seconds = total(waiting, "remaining_seconds")
+        grams = total(waiting, "remaining_grams")
+        self.totals.setText(
+            f"剩余机时 {time_text(seconds)}    ·    预计用料 {mass_text(grams)}" if pending else ""
+        )
+        self.totals.setToolTip(
+            "各待打盘用时相加，未计入设备并行、在途任务与人工清盘时间。缺少数据时显示待核。"
+        )
+        self.apply_filter()
+
+    def apply_filter(self, *_):
         old = selected(self.grid)
+        scroll = self.grid.verticalScrollBar().value()
         self.rows = {}
         self.grid.blockSignals(True)
+        self.grid.setUpdatesEnabled(False)
         self.grid.setRowCount(0)
         q = self.query.text().strip().casefold()
         scope = self.scope.currentData()
-        for j in jobs:
+        for j in self._jobs:
+            summary = self.summary[j["id"]]
+            state = summary["state"]
             if scope == "active" and not j["running"]:
                 continue
-            if scope in ("queued", "held") and (j["state"] != scope or not j["remaining"]):
+            if scope == "attention" and state not in ("attention", "clear", "held"):
+                continue
+            if scope == "retry" and not summary["failed"]:
+                continue
+            if scope in ("held", "queued") and (j["state"] != scope or not j["remaining"]):
+                continue
+            if scope == "ready" and not summary["ready"]:
+                continue
+            if scope == "clear" and state != "clear":
                 continue
             if scope == "pending" and not (j["remaining"] or j.get("transferring")):
                 continue
-            where = j["team"] or "、".join(devices.get(k, "未连接") for k in j["targets"]) or "全部适配设备"
-            if q and q not in (j["name"] + where + j["owner"]).casefold():
+            where = j["team"] or "、".join(self._names.get(k, "未连接") for k in j["targets"]) or "自动匹配"
+            if (
+                q
+                and q
+                not in " ".join(
+                    [
+                        j["name"],
+                        where,
+                        j["owner"],
+                        j["order_name"],
+                        j["order_id"],
+                        j["note"],
+                        j["due"],
+                        summary["reason"],
+                        *summary["devices"],
+                    ]
+                ).casefold()
+            ):
                 continue
             index = self.grid.rowCount()
             self.grid.insertRow(index)
             self.rows[j["id"]] = j
-            state = (
-                "已撤销"
-                if j["state"] == "cancelled"
-                else "待核准"
-                if j["state"] == "held"
-                else "传输中"
-                if j.get("transferring")
-                else "已排队"
-                if j["remaining"]
-                else "在途"
-                if j["running"]
-                else "已结束"
-            )
             suffix = "第 " + j["plate"].split(":")[-1] + " 盘"
+            name = j["name"].removesuffix(suffix).removesuffix(suffix.replace(" ", "")).rstrip(" ·")
+            plate = name + "  ·  " + suffix if name else suffix
+            caption = j["order_name"]
+            if j["due"]:
+                caption += ("  ·  " if caption else "") + j["due"] + " 交付"
             values = (
-                j["name"] if j["name"].endswith(suffix) else j["name"] + " · " + suffix,
+                plate + ("\n" + caption if caption else ""),
                 where,
                 f"{j['remaining']} / {j['copies']}",
-                j["running"],
+                j["running"] or "—",
                 flags(j["options"]),
                 j["owner"],
-                state,
+                summary["label"],
             )
+            ink = {
+                "held": "#986124",
+                "ready": "#007968",
+                "queued": "#5369b2",
+                "active": "#2876ad",
+                "attention": "#b24b39",
+                "clear": "#b3630a",
+            }.get(state, "#647b85")
             for col, text in enumerate(values):
-                cell(
+                item = cell(
                     self.grid,
                     index,
                     col,
                     text,
                     key=j["id"] if not col else None,
-                    color=("#a45b26" if j["state"] == "held" else "#087f72") if col == 6 else None,
+                    tip=summary["label"] + " · " + summary["reason"] if col == 6 else "",
+                    color=ink if col == 6 else None,
                 )
+                if col == 6:
+                    item.setData(Qt.UserRole, summary["reason"])
+                if col in (2, 3):
+                    item.setTextAlignment(Qt.AlignCenter)
         if old and old[0] in self.rows:
             select_rows(self.grid, old)
         elif self.rows:
             self.grid.selectRow(0)
+        if old and old[0] in self.rows:
+            self.grid.verticalScrollBar().setValue(scroll)
         self.grid.blockSignals(False)
+        self.grid.setUpdatesEnabled(True)
+        self.empty.setVisible(not self.rows)
+        self.empty.setGeometry(self.grid.viewport().rect())
+        self.empty.raise_()
+        any_job = any(j["remaining"] or j["running"] for j in self._jobs)
+        filtered = bool(q or scope != "pending")
+        self.empty_title.setText(
+            "没有符合条件的任务" if filtered else "暂无待打任务" if any_job else "队列已空"
+        )
+        self.empty_info.setText(
+            "换个关键词或筛选条件"
+            if filtered
+            else "点击上方「在途设备」查看正在进行的任务"
+            if any_job
+            else f"点「{self.add.text()}」添加第一盘"
+        )
         move = not q and scope == "pending"
         self.grid.setDragEnabled(move)
-        self.note.setText("拖动行可调整顺序" if move else "回到所有待打可调序")
+        self.note.setText("拖动任务调整优先级" if move else f"筛选出 {len(self.rows)} 项")
         self.update_detail()
 
     def update_detail(self):
         job = self.current()
         editable = bool(job and job["remaining"])
+        data = self.summary.get(job["id"], {}) if job else {}
         self.edit.setEnabled(editable)
+        self.locate.setVisible(bool(job and (editable or job["running"])))
+        self.locate.setText("核对清盘" if data.get("state") == "clear" else "定位设备")
         for item in (self.cancel, self.hold):
             item.setEnabled(editable or bool(job and job.get("transferring")))
         self.hold.setText("核准 / 恢复" if job and job["state"] == "held" else "暂缓")
         for item in (self.pin, self.up, self.down):
             item.setEnabled(editable and self.grid.dragEnabled())
         self.send.setEnabled(editable and job["state"] == "queued")
-        self.detail.setText(
-            "选择一项任务查看设置。队列不会自行开打。"
-            if not job
-            else f"{stamp(job['created'])}  ·  {flags(job['options'])}  ·  已完成 {job['completed']} 盘"
-            f"  ·  失败或中断 {job['failed']} 次  ·  撤销剩余次数会保留正在打印的任务。"
+        repeatable = bool(
+            job and not job["running"] and not editable and data["state"] in ("done", "cancelled")
         )
+        self.repeat.setVisible(repeatable)
+        self.repeat.setText("补打失败项" if data.get("failed") else "再打一单")
+        self.repeat.setToolTip("先在下单页核对数量和设备，确认后再加入队列。")
+        self.order.hide()
+        self.where.clear()
+        if not job:
+            self.reason.setText("等待选择任务")
+            self.detail.setText("下单后先核对设备、耗材和热床状态，预检通过并确认后才会发送。")
+            return
+        reason = data["reason"]
+        rec = "、".join([self._names.get(k, "未连接") for k in data["devices_in_use"]] or data["devices"])
+        text = reason + ("  ·  " + rec if rec else "")
+        self.reason.setText(
+            self.reason.fontMetrics().elidedText(text, Qt.ElideRight, max(245, self.width() - 348))
+        )
+        self.reason.setToolTip(reason + ("  ·  " + rec if rec else ""))
+        self.where.setText(
+            f"机时 {time_text(data['remaining_seconds'])}    ·    用料 {mass_text(data['remaining_grams'])}"
+            if editable
+            else stamp(job["created"])
+        )
+        self.detail.setText(
+            f"{job['owner'][:18]}    ·    {flags(job['options'])}    ·    完成 {job['completed']} 盘    ·    失败或中断 {job['failed']} 次"
+        )
+        info = "    ·    ".join(
+            x
+            for x in [
+                job["order_name"],
+                "交期 " + job["due"] if job["due"] else "",
+                job["note"].replace("\n", " "),
+            ]
+            if x
+        )
+        if info:
+            self.order.setText(
+                self.order.fontMetrics().elidedText(info, Qt.ElideRight, max(290, self.width() - 45))
+            )
+            self.order.setToolTip(info)
+            self.order.show()
+
+    def focus_devices(self):
+        job = self.current()
+        if not job or self.win.locked:
+            return
+        status = self.summary[job["id"]]
+        ids = status["devices_in_use"] or status["proposed_ids"] or job["targets"]
+        self.win.page(0)
+        dash = self.win.dashboard
+        dash.search.clear()
+        dash.errors.setChecked(False)
+        choose(dash.state, "")
+        choose(dash.group, "" if ids else job["team"])
+        dash.render()
+        select_rows(dash.grid, ids)
+        found = dash.grid.selectionModel().selectedRows()
+        if found:
+            dash.grid.scrollTo(found[0])
+            self.win.status.setText(f"已选中 {len(found)} 台相关设备，请核对实际状态。")
+        else:
+            if job["team"] and dash.group.currentData() == job["team"]:
+                self.win.status.setText(
+                    f"已定位到「{job['team']}」，共 {dash.grid.rowCount()} 台设备，尚未选中具体设备。"
+                )
+            else:
+                self.win.status.setText("任务尚未指定可定位的设备，请核对分组和直连状态。")
+
+    def reorder(self):
+        j = self.current()
+        if j and not j["running"] and not j["remaining"]:
+            self.win.open_order(j, self.summary[j["id"]]["failed"] or j["copies"])
 
     def edit_job(self):
         job = self.current()

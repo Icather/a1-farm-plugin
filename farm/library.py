@@ -687,7 +687,18 @@ class Library:
                 ).casefold()
                 if all(word in searchable for word in words):
                     matches.append(plate)
-        return sorted(matches, key=lambda plate: (not plate["pinned"], plate["name"].casefold(), plate["id"]))
+
+        # Keep numbered plates in human order (2 before 15), without disturbing pinned items.
+        def natural_key(plate):
+            parts = re.split(r"([0-9]+)", plate["name"].casefold())
+            return (
+                not plate["pinned"],
+                tuple(int(v) if i % 2 else v for i, v in enumerate(parts)),
+                plate["plate"],
+                plate["id"],
+            )
+
+        return sorted(matches, key=natural_key)
 
     def _edit(self, plate_id: str, sql: str, value) -> dict:
         with self._write() as db:

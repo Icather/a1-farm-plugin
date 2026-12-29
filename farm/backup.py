@@ -27,7 +27,7 @@ from pathlib import Path
 from .library import LibraryError, MAX_ARCHIVE_BYTES, PAYLOAD_FILE, SUFFIX, _ArchiveReader, _parse_archive
 from .matching import options as print_options
 from .reports import _SCHEMA as REPORT_SCHEMA
-from .store import DEFAULTS, LIMITS, SCHEMA as FARM_SCHEMA
+from .store import DEFAULTS, LIMITS, ORDER_SCHEMA, SCHEMA as FARM_SCHEMA, SCHEMA_V1, _order_details
 
 
 _FARM = "farm.sqlite3"
@@ -43,6 +43,7 @@ _MAX_MANIFEST = 4 * _CHUNK
 _MAX_MEMBERS = 20000
 _MAX_DATABASE = 8 * 1024 * _CHUNK
 _HASH = re.compile(r"[0-9a-f]{64}")
+_ORDER_ID = re.compile(r"[0-9a-f]{32}")
 _SIDECARS = ("-wal", "-shm", "-journal")
 _DEVICE_FIELDS = {
     key: str for key in ("id", "host", "model", "serial", "bound", "name", "group", "link", "bed", "notes")
@@ -118,24 +119,31 @@ def _schema(database: sqlite3.Connection) -> set[tuple]:
     return {(kind, name, table, " ".join(sql.split())) for kind, name, table, sql in rows}
 
 
-@lru_cache(maxsize=3)
-def _expected_schema(name: str) -> set[tuple]:
-    definition = {_FARM: FARM_SCHEMA, _REPORTS: REPORT_SCHEMA, _LIBRARY: _LIBRARY_SCHEMA}[name]
+@lru_cache(maxsize=4)
+def _expected_schema(name: str, *, legacy: bool = False) -> set[tuple]:
+    definition = {
+        _FARM: SCHEMA_V1 if legacy else FARM_SCHEMA,
+        _REPORTS: REPORT_SCHEMA,
+        _LIBRARY: _LIBRARY_SCHEMA,
+    }[name]
     with closing(sqlite3.connect(":memory:")) as database:
         database.executescript(definition)
         return _schema(database)
 
 
-def _check_database(database: sqlite3.Connection, name: str, *, integrity: bool = True) -> None:
-    if database.execute("PRAGMA user_version").fetchone()[0] != 0 or _schema(database) != _expected_schema(
-        name
-    ):
+def _check_database(database: sqlite3.Connection, name: str, *, integrity: bool = True) -> bool:
+    """Validate exactly the supported schemas. Return False for a legacy farm database."""
+    observed = _schema(database)
+    current = observed == _expected_schema(name)
+    legacy = name == _FARM and not current and observed == _expected_schema(name, legacy=True)
+    if database.execute("PRAGMA user_version").fetchone()[0] != 0 or not (current or legacy):
         raise BackupError(f"数据库结构或版本不受支持（{name}）")
     if integrity and (
         database.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
         or database.execute("PRAGMA foreign_key_check").fetchone() is not None
     ):
         raise BackupError(f"数据库一致性检查失败（{name}）")
+    return current
 
 
 def _copy_database(source: Path, target: Path, name: str) -> None:
@@ -192,6 +200,25 @@ def _blob_name(digest: str) -> str:
     return _BLOBS + digest + SUFFIX
 
 
+def _validate_orders(farm: sqlite3.Connection) -> None:
+    for order_id, owner, name, note, due, linked in farm.execute(
+        """SELECT o.id, o.owner, o.name, o.note, o.due,
+                  EXISTS (SELECT 1 FROM order_jobs oj WHERE oj.order_id=o.id) FROM orders o"""
+    ):
+        if not linked or not isinstance(order_id, str) or not _ORDER_ID.fullmatch(order_id):
+            raise BackupError("归档的订单编号或引用无效")
+        try:
+            if _order_details(owner, name, note, due) != (owner, name, note, due):
+                raise ValueError()
+        except ValueError as error:
+            raise BackupError("归档的订单资料无效") from error
+    if farm.execute(
+        """SELECT 1 FROM order_jobs oj JOIN jobs j ON j.id=oj.job_id
+            JOIN orders o ON o.id=oj.order_id WHERE j.owner <> o.owner LIMIT 1"""
+    ).fetchone():
+        raise BackupError("归档的订单和任务申请人不一致")
+
+
 def _references(stage: Path) -> dict[str, dict[int, tuple[dict, str | None]]]:
     """Validate archived DBs and return the distinct file/plate references."""
     with closing(_connect(stage / _LIBRARY, snapshot=True)) as library:
@@ -225,7 +252,8 @@ def _references(stage: Path) -> dict[str, dict[int, tuple[dict, str | None]]]:
             plate_ids.add(key)
 
     with closing(_connect(stage / _FARM, snapshot=True)) as farm:
-        _check_database(farm, _FARM)
+        if _check_database(farm, _FARM):
+            _validate_orders(farm)
         for key, data in farm.execute("SELECT k, v FROM settings"):
             value = json.loads(data)
             if (
@@ -486,6 +514,7 @@ def _open_runs(root: Path) -> bool:
 def _hold_restored_tasks(path: Path) -> tuple[int, int]:
     with closing(sqlite3.connect(path)) as database, database:
         database.execute("PRAGMA trusted_schema=OFF")
+        database.executescript("BEGIN IMMEDIATE;\n" + ORDER_SCHEMA)
         held = database.execute("UPDATE jobs SET state='held' WHERE state='queued'").rowcount
         unknown = database.execute(
             """UPDATE runs SET state='unknown', heating=0, updated=?,

@@ -1,11 +1,19 @@
 """Local desktop extension. No client or device is opened on import."""
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
+QUEUE = "a1_print_queue"
+ORDERS = "a1_print_orders"
 
 
 def open_plugin(context):
-    if context.api != 1:
-        raise ValueError("需要桌面插件接口 v1")
-    from .window import open_window
+    if context.api != 2 or context.key not in (QUEUE, ORDERS):
+        raise ValueError("请使用支持工作区插件的桌面版")
+    from .session import open_page
 
-    return open_window(context)
+    if context.key == QUEUE:
+        from .window import Window
+
+        return open_page(context, Window)
+    from .orders_ui import OrderPanel
+
+    return open_page(context, OrderPanel)

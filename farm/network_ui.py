@@ -13,7 +13,7 @@ import tempfile
 import weakref
 
 from PySide6 import QtCore, QtWidgets
-from .widgets import CheckBox
+from .widgets import CheckBox, Select
 
 from . import devices
 from .lan import LanAuthorizationError
@@ -422,13 +422,13 @@ class _EditDialog(QtWidgets.QDialog):
         ):
             field.setMaxLength(size)
             form.addRow(caption, field)
-        self.link = QtWidgets.QComboBox()
+        self.link = Select()
         self.link.addItem("待核对", None)
         for value, caption in _LINKS.items():
             self.link.addItem(caption, value)
         choose(self.link, device.get("link"))
         form.addRow("网络登记", self.link)
-        self.bed = QtWidgets.QComboBox()
+        self.bed = Select()
         self.bed.setEditable(True)
         self.bed.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
         self.bed.lineEdit().setMaxLength(96)

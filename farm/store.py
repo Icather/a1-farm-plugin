@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
 import uuid
 from contextlib import contextmanager, closing
+from datetime import date
 from pathlib import Path
 
 from .matching import clean, options
 
-SCHEMA = """
+SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, details TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(
@@ -35,6 +37,18 @@ CREATE TABLE IF NOT EXISTS audit(
  seq INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL, device TEXT NOT NULL,
  what TEXT NOT NULL, outcome TEXT NOT NULL);
 """
+ORDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS orders(
+ id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL,
+ note TEXT NOT NULL, due TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS order_jobs(
+ job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id), order_id TEXT NOT NULL REFERENCES orders(id));
+CREATE INDEX IF NOT EXISTS by_order ON order_jobs(order_id);
+"""
+SCHEMA = SCHEMA_V1 + ORDER_SCHEMA
+_ORDER_COLUMNS = """coalesce(o.id, '') AS order_id, coalesce(o.name, '') AS order_name,
+                    coalesce(o.note, '') AS note, coalesce(o.due, '') AS due"""
+_ORDER_JOIN = "LEFT JOIN order_jobs oj ON oj.job_id=j.id LEFT JOIN orders o ON o.id=oj.order_id"
 DEFAULTS = {
     "heating": 2,
     "wifi": 2,
@@ -64,6 +78,74 @@ def title(value, length=64):
     return text
 
 
+def _order_details(owner, name, note, due):
+    if not isinstance(owner, str):
+        raise ValueError("申请人名称无效")
+    owner = title(owner.strip())
+    if not isinstance(name, str):
+        raise ValueError("订单名称无效")
+    name = title(name.strip(), 180) if name.strip() else ""
+    if not isinstance(note, str):
+        raise ValueError("订单备注无效")
+    note = note.replace("\r\n", "\n").replace("\r", "\n")
+    if len(note) > 1000 or any(not char.isprintable() and char not in "\n\t" for char in note):
+        raise ValueError("订单备注最多 1000 字，且须为可显示文本")
+    if not isinstance(due, str):
+        raise ValueError("交期须为 YYYY-MM-DD")
+    if due:
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", due):
+                raise ValueError()
+            date.fromisoformat(due)
+        except ValueError:
+            raise ValueError("交期须为有效的 YYYY-MM-DD 日期") from None
+    return owner, name, note, due
+
+
+def _copies(value):
+    if type(value) is not int or not 1 <= value <= 9999:
+        raise ValueError("数量需要在 1 至 9999 之间")
+    return value
+
+
+def _order_entry(entry):
+    if not isinstance(entry, dict) or set(entry) - {"plate", "copies", "targets", "team", "settings", "name"}:
+        raise ValueError("订单明细含未知字段")
+    plate = entry.get("plate")
+    if (
+        not isinstance(plate, dict)
+        or not isinstance(plate.get("id"), str)
+        or not isinstance(plate.get("name"), str)
+    ):
+        raise ValueError("请选择文件库中的切片盘")
+    plate_id = title(plate["id"], 180)
+    copies = _copies(entry.get("copies"))
+    name = entry.get("name")
+    if name is not None and not isinstance(name, str):
+        raise ValueError("任务名称无效")
+    name = title(name or plate["name"], 255)
+    targets = entry.get("targets", [])
+    if not isinstance(targets, list) or any(
+        not isinstance(key, str) or not 1 <= len(key) <= 180 or key != key.strip() or not key.isprintable()
+        for key in targets
+    ):
+        raise ValueError("设备范围须为设备 ID 列表")
+    team = entry.get("team", "")
+    if not isinstance(team, str):
+        raise ValueError("设备分组无效")
+    settings = entry.get("settings")
+    if settings is not None and not isinstance(settings, dict):
+        raise ValueError("打印选项无效")
+    return (
+        plate_id,
+        name,
+        copies,
+        list(dict.fromkeys(targets)),
+        title(team.strip()) if team.strip() else "",
+        options(settings),
+    )
+
+
 def _job(row):
     obj = dict(row)
     for k in ("targets", "options"):
@@ -79,7 +161,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db(write=False) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(SCHEMA)
+            conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "COMMIT;")
 
     @contextmanager
     def db(self, write=True):
@@ -143,48 +225,84 @@ class Store:
             self._log(db, "移除插件设备档案", "", key)
 
     def add(self, plate, copies, targets, team, settings, owner="本机", name=None, hold=False):
-        if type(copies) is not int or not 1 <= copies <= 9999:
-            raise ValueError("数量需要在 1 至 9999 之间")
-        key = token()
-        targets = list(dict.fromkeys(targets))
+        copies = _copies(copies)
+        item = (
+            plate["id"],
+            title(name or plate["name"], 180),
+            copies,
+            list(dict.fromkeys(targets)),
+            title(team) if team else "",
+            options(settings),
+        )
         with self.db() as db:
-            pos = db.execute("SELECT coalesce(max(position),0)+1 FROM jobs").fetchone()[0]
-            db.execute(
-                "INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    key,
-                    plate["id"],
-                    title(name or plate["name"], 180),
-                    copies,
-                    copies,
-                    pos,
-                    dump(targets),
-                    title(team) if team else "",
-                    dump(options(settings)),
-                    "held" if hold else "queued",
-                    self.clock(),
-                    title(owner),
-                ),
+            return self._insert_job(db, self._next_position(db), item, title(owner), hold, self.clock())
+
+    def add_many(self, entries, *, owner="本机", order_name="", note="", due="", hold=False):
+        """Validate and enqueue one order atomically, retaining the input order of its jobs."""
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("订单至少需要一项切片")
+        if type(hold) is not bool:
+            raise ValueError("待核准状态须为布尔值")
+        order = _order_details(owner, order_name, note, due)
+        items = [_order_entry(entry) for entry in entries]
+        order_id = token()
+        with self.db() as db:
+            db.execute("INSERT INTO orders(id,owner,name,note,due) VALUES(?,?,?,?,?)", (order_id, *order))
+            start = self._next_position(db)
+            now = self.clock()
+            jobs = [
+                self._insert_job(db, pos, item, order[0], hold, now) for pos, item in enumerate(items, start)
+            ]
+            db.executemany(
+                "INSERT INTO order_jobs(job_id,order_id) VALUES(?,?)", ((job, order_id) for job in jobs)
             )
-            self._log(db, "加入队列", f"{name or plate['name']} × {copies}", actor=owner)
+        return jobs
+
+    @staticmethod
+    def _next_position(db):
+        return db.execute("SELECT coalesce(max(position),0)+1 FROM jobs").fetchone()[0]
+
+    def _insert_job(self, db, position, item, owner, hold, created):
+        plate, name, copies, targets, team, settings = item
+        key = token()
+        db.execute(
+            "INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                key,
+                plate,
+                name,
+                copies,
+                copies,
+                position,
+                dump(targets),
+                team,
+                dump(settings),
+                "held" if hold else "queued",
+                created,
+                owner,
+            ),
+        )
+        self._log(db, "加入队列", f"{name} × {copies}", actor=owner)
         return key
 
     def jobs(self, history=False):
         with self.db(False) as db:
             rows = db.execute(
-                """SELECT j.*, (SELECT count(*) FROM runs WHERE job=j.id AND open=1) AS running,
+                f"""SELECT j.*, {_ORDER_COLUMNS}, (SELECT count(*) FROM runs WHERE job=j.id AND open=1) AS running,
                 (SELECT count(*) FROM runs WHERE job=j.id AND open=1 AND state='uploading' AND note='') AS transferring,
                 (SELECT count(*) FROM runs WHERE job=j.id AND state='completed') AS completed,
                 (SELECT count(*) FROM runs WHERE job=j.id AND state IN ('failed','rejected','interrupted')) AS failed
-                FROM jobs j WHERE ? OR j.remaining>0 OR EXISTS
-                (SELECT 1 FROM runs WHERE job=j.id AND open=1) ORDER BY position,created""",
+                FROM jobs j {_ORDER_JOIN} WHERE ? OR j.remaining>0 OR EXISTS
+                (SELECT 1 FROM runs WHERE job=j.id AND open=1) ORDER BY j.position,j.created""",
                 (bool(history),),
             )
             return [_job(r) for r in rows]
 
     @staticmethod
     def _one(db, key):
-        row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
+        row = db.execute(
+            f"SELECT j.*, {_ORDER_COLUMNS} FROM jobs j {_ORDER_JOIN} WHERE j.id=?", (key,)
+        ).fetchone()
         if not row:
             raise ValueError("任务不存在")
         return _job(row)

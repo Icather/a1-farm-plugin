@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
-from PySide6.QtCore import Qt, QLockFile, QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QIcon, QPixmap, QPainter, QColor, QPen
 from PySide6.QtWidgets import (
     QApplication,
@@ -13,9 +12,8 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QWidget,
 )
-from . import VERSION
+from . import ORDERS
 from .dashboard import Dashboard
-from .engine import Farm
 from .jobs_ui import Schedule, QueuePage, Preflight, conflicts
 from .library_ui import LibraryPage
 from .maintenance import Maintenance, Alerts, voice
@@ -42,33 +40,31 @@ def mark():
     return icon
 
 
-def open_window(context):
-    root = Path(context.data_dir)
-    root.mkdir(parents=True, exist_ok=True)
-    if root.resolve() != root.absolute():
-        raise ValueError("插件数据目录不能指向外部位置")
-    lock = QLockFile(str(root / "管理会话.lock"))
-    lock.setStaleLockTime(0)
-    if not lock.tryLock(0):
-        notice(context.window, "打印农场已在运行", "请切回已打开的农场窗口。同一套设备只允许一个调度窗口。")
-        return None
-    try:
-        return Window(Farm(context), lock=lock)
-    except BaseException:
-        lock.unlock()
-        raise
+class PageStack(QStackedWidget):
+    """Only the visible workspace contributes to the host viewport size."""
+
+    def sizeHint(self):
+        return self.currentWidget().sizeHint() if self.currentWidget() else super().sizeHint()
+
+    def minimumSizeHint(self):
+        return self.currentWidget().minimumSizeHint() if self.currentWidget() else super().minimumSizeHint()
 
 
 class Window(QMainWindow):
-    def __init__(self, farm, lock=None):
-        super().__init__(getattr(farm.context, "window", None), Qt.Window)
+    def __init__(self, farm, lock=None, *, session=None, context=None):
+        super().__init__(
+            None if session else getattr(farm.context, "window", None), Qt.Widget if session else Qt.Window
+        )
+        self.context, self.session = context, session
+        self.immersive = False
+        self.was_maximized = False
         self.farm, self.file_lock, self.locked = farm, lock, False
         self.closing = False
         self.sharing = None
         self.setObjectName("center")
-        self.setWindowTitle("打印农场  ·  炸单预测")
+        self.setWindowTitle("队列管理")
         self.setWindowIcon(QIcon(mark()))
-        self.setMinimumSize(1030, 665)
+        self.setMinimumSize(694, 435)
         self.resize(1250, 790)
         palette(self)
         self.setStyleSheet(CSS)
@@ -84,35 +80,37 @@ class Window(QMainWindow):
         base = QWidget()
         base.setObjectName("desk")
         self.setCentralWidget(base)
-        outer = box(base, horizontal=True, gap=0)
+        content = box(base, margin=0 if session else 18, gap=10)
         self.rail = QFrame()
-        self.rail.setObjectName("rail")
-        self.rail.setStyleSheet("QFrame#rail {background:#fff;border-right:1px solid #dfe9ea;}")
-        self.rail.setFixedWidth(157)
-        outer.addWidget(self.rail)
-        side = box(self.rail, margin=12, gap=6)
-        side.addSpacing(8)
-        brand = line(side)
-        label(brand, "").setPixmap(mark().scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        label(brand, "打印农场", "brand", 1)
-        side.addSpacing(21)
-        self.nav = []
-        for i, name in enumerate(
-            ("设备概览", "切片文件库", "任务队列", "统计与流水", "设备与网络", "调度与维护")
+        self.rail.setObjectName("queueTabs")
+        self.rail.setStyleSheet("""
+            QFrame#queueTabs {background:transparent;border-bottom:1px solid #d9e3e8;}
+            QPushButton#sub {border:none;border-bottom:3px solid transparent;color:#526779;
+                padding:7px 13px 10px 13px;background:transparent;border-radius:0;font-size:14px;}
+            QPushButton#sub:checked {border-bottom-color:#047b6b;color:#076f60;font-weight:700;}
+            QPushButton#sub:hover {background:#e7f1f0;color:#076f60;}
+        """)
+        tabs = box(self.rail, horizontal=True, gap=2)
+        self.nav = [None] * 6
+        for i, name in (
+            (2, "任务队列"),
+            (0, "设备看板"),
+            (1, "切片库"),
+            (3, "统计流水"),
+            (4, "设备与网络"),
+            (5, "调度设置"),
         ):
-            w = button(side, name, lambda index=i: self.page(index), "nav")
+            w = button(tabs, name, lambda index=i: self.page(index), "sub")
             w.setCheckable(True)
-            self.nav.append(w)
-        side.addStretch()
-        self.connection = label(side, "本机管理", "key")
-        self.license = label(side, f"v{VERSION}  ·  A1 直连", "muted")
-        side.addSpacing(9)
-        content = box(margin=18, gap=9)
-        outer.addLayout(content, 1)
-        self.stack = QStackedWidget()
+            self.nav[i] = w
+        tabs.addStretch()
+        self.connection = label(tabs, "本机管理", "muted")
+        self.connection.setContentsMargins(4, 0, 8, 5)
+        content.addWidget(self.rail)
+        self.stack = PageStack()
         content.addWidget(self.stack, 1)
         footer = line(content)
-        self.status = label(footer, "本机档案已加载。插件未启动设备连接。", "muted", 1)
+        self.status = label(footer, "已读取本机档案，尚未连接设备", "muted", 1)
         self.status.setMinimumWidth(120)
         self.status.setMaximumHeight(41)
         self.status.setWordWrap(True)
@@ -133,12 +131,44 @@ class Window(QMainWindow):
         self.full_key = QShortcut(QKeySequence("F11"), self)
         self.full_key.activated.connect(self.fullscreen)
         self.esc = QShortcut(QKeySequence("Esc"), self)
-        self.esc.activated.connect(lambda: self.fullscreen() if self.isFullScreen() else None)
+        self.esc.activated.connect(lambda: self.fullscreen() if self.immersive else None)
+        self.full_key.setContext(Qt.WidgetWithChildrenShortcut)
+        self.esc.setContext(Qt.WidgetWithChildrenShortcut)
         QApplication.instance().aboutToQuit.connect(self.end_session)
-        self.page(0)
-        selected = farm.context.selection()
-        if selected and str(selected["path"]).lower().endswith(".3mf"):
-            self.status.setText("可在切片文件库导入主程序正在预测的切片。")
+        self.page(2 if session else 0)
+
+    def on_activate(self, action, payload):
+        self.sync()
+        if self.locked:
+            return
+        if action == "jobs":
+            self.page(2)
+            self.queue.focus_jobs(payload or [])
+        elif action == "devices":
+            self.page(0)
+        elif action == "library":
+            self.page(1)
+
+    def on_deactivate(self):
+        self.dashboard.snaps.setChecked(False)
+        if self.immersive:
+            self.fullscreen()
+
+    def sync(self):
+        if self.stack.currentIndex() == 1 and not self.locked:
+            self.library.reload()
+        self.refresh_view()
+
+    def open_order(self, job=None, copies=None):
+        if self.context and self.context.available(ORDERS):
+            if job:
+                self.context.navigate(ORDERS, "reorder", {"job": job["id"], "copies": copies})
+            else:
+                self.context.navigate(ORDERS)
+        elif job:
+            self.schedule(job["plate"])
+        else:
+            self.page(1)
 
     def page(self, index):
         if self.locked:
@@ -146,6 +176,7 @@ class Window(QMainWindow):
         if index != 0:
             self.dashboard.snaps.setChecked(False)
         self.stack.setCurrentIndex(index)
+        self.stack.updateGeometry()
         for i, w in enumerate(self.nav):
             w.setChecked(i == index)
         if index == 1:
@@ -168,18 +199,23 @@ class Window(QMainWindow):
         except (ValueError, OSError, RuntimeError) as e:
             notice(self, "无法显示预测", safe_text(e))
             return
-        if getattr(self.farm.context, "window", None):
+        if not self.session and getattr(self.farm.context, "window", None):
             self.showMinimized()
 
     def fullscreen(self):
-        if self.isFullScreen():
-            self.showNormal()
+        host = self.context.window if self.session else self
+        if self.immersive:
+            if not self.was_fullscreen:
+                host.showMaximized() if self.was_maximized else host.showNormal()
             self.rail.show()
             self.full_btn.setText("全屏  F11")
         else:
-            self.showFullScreen()
+            self.was_maximized = host.isMaximized()
+            self.was_fullscreen = host.isFullScreen()
+            host.showFullScreen()
             self.rail.hide()
             self.full_btn.setText("退出全屏  Esc")
+        self.immersive = not self.immersive
         QTimer.singleShot(120, self.dashboard.render)
 
     def show_shared(self):
@@ -218,12 +254,20 @@ class Window(QMainWindow):
             self.status.setText("相同操作正在处理，请稍候。")
 
     def exclusive(self, message, fn, done):
-        if self.locked or self.runner.active or self.library._jobs or self.shared_running():
+        if (
+            self.locked
+            or self.runner.active
+            or self.library._jobs
+            or self.shared_running()
+            or (self.session and self.session.other_busy(self))
+        ):
             notice(self, "数据目录忙", "请先结束其他操作。")
             return
         self.dashboard.live.setChecked(False)
         self.dashboard.snaps.setChecked(False)
         self.locked = True
+        if self.session:
+            self.session.set_exclusive(self, True)
         self.rail.setEnabled(False)
         self.stack.setEnabled(False)
         self.share_btn.setEnabled(False)
@@ -234,6 +278,8 @@ class Window(QMainWindow):
 
         def reset():
             self.locked = False
+            if self.session:
+                self.session.set_exclusive(self, False)
             self.rail.setEnabled(True)
             self.stack.setEnabled(True)
             self.share_btn.setEnabled(True)
@@ -261,8 +307,14 @@ class Window(QMainWindow):
             self.dashboard.capture()
         elif (
             self.stack.currentIndex() == 2
-            and (self.shared_running() or "dispatch" in self.runner.active)
+            and (
+                self.shared_running()
+                or "dispatch" in self.runner.active
+                or self.isVisible()
+                and self.farm.snapshots
+            )
             and not QApplication.activeModalWidget()
+            and not QApplication.mouseButtons()
         ):
             self.queue.reload()
         if self.farm.report_pending:
@@ -283,7 +335,10 @@ class Window(QMainWindow):
         elif index == 5:
             self.settings.reload()
         remaining = sum(j["remaining"] for j in self.farm.store.jobs())
-        self.nav[2].setText(f"任务队列  {remaining}" if remaining else "任务队列")
+        if self.context:
+            self.context.badge(remaining)
+        else:
+            self.nav[2].setText(f"任务队列  {remaining}" if remaining else "任务队列")
 
     def monitor_changed(self, live):
         if live:
@@ -413,7 +468,10 @@ class Window(QMainWindow):
         self.closing = True
         self.monitor.stop()
         self.tick.stop()
-        self.farm.stop.set()
+        if self.immersive:
+            self.fullscreen()
+        if not self.session:
+            self.farm.stop.set()
         if self.sharing is not None:
             self.sharing.shutdown()
             self.sharing.hide()
@@ -422,8 +480,14 @@ class Window(QMainWindow):
         if self.file_lock and not self.runner.active:
             self.file_lock.unlock()
 
+        if self.session:
+            self.session.release(self.context)
+
+    def can_close(self):
+        return not (self.locked or self.runner.active or self.library._jobs)
+
     def closeEvent(self, event):
-        if self.runner.active or self.library._jobs:
+        if not self.can_close():
             self.dashboard.live.setChecked(False)
             self.dashboard.snaps.setChecked(False)
             self.status.setText("正在收尾，请在后台操作完成后关闭。")

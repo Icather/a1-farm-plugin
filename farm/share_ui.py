@@ -9,7 +9,6 @@ from PySide6.QtNetwork import QNetworkInterface
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -26,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .share import ROLES, ShareError, ShareService, validate_address
-from .widgets import CheckBox
+from .widgets import CheckBox, Select
 
 
 def _addresses() -> list[str]:
@@ -47,7 +46,7 @@ class _AccountEditor(QDialog):
         self.setWindowTitle("编辑共享账号" if entry else "创建共享账号")
         self.username = QLineEdit()
         self.username.setMaxLength(32)
-        self.role = QComboBox()
+        self.role = Select()
         for key, label in ROLES.items():
             self.role.addItem(label, key)
         self.password = QLineEdit()
@@ -108,7 +107,7 @@ class ShareDialog(QDialog):
         except ShareError as error:
             self.configuration_error = str(error)
 
-        self.address = QComboBox()
+        self.address = Select()
         self.address.addItem("请选择本机地址", "")
         for address in _addresses():
             label = f"{address}（仅本机）" if address == "127.0.0.1" else address

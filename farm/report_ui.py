@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 
-from .widgets import CheckBox
+from .widgets import CheckBox, Select
 
 
 _TEAL = "#087F72"
@@ -338,12 +338,12 @@ class ReportPage(QWidget):
         layout.setContentsMargins(15, 12, 15, 12)
         layout.setSpacing(9)
         controls = QHBoxLayout()
-        self._period = QComboBox()
+        self._period = Select()
         for label, value in (("过去 24 小时", "24h"), ("过去 7 天", "7d"), ("过去 30 天", "30d")):
             self._period.addItem(label, value)
         self._period.setAccessibleName("趋势时间范围")
         controls.addWidget(self._period)
-        self._trend_group = QComboBox()
+        self._trend_group = Select()
         self._trend_group.setAccessibleName("趋势设备分组")
         controls.addWidget(self._trend_group)
         controls.addStretch()
@@ -394,10 +394,10 @@ class ReportPage(QWidget):
         layout.setContentsMargins(13, 12, 13, 12)
         layout.setSpacing(8)
         filters = QGridLayout()
-        self._device = QComboBox()
-        self._group = QComboBox()
-        self._model = QComboBox()
-        self._state = QComboBox()
+        self._device = Select()
+        self._group = Select()
+        self._model = Select()
+        self._state = Select()
         for combo in (self._device, self._group, self._model, self._state):
             combo.setEditable(True)
             combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)

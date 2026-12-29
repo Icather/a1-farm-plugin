@@ -171,8 +171,35 @@ def check(parent, text, value=False):
     return w
 
 
+class Select(QComboBox):
+    """Keep the dropdown indicator legible with both Fusion and Windows styles."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(
+                QPen(
+                    QColor("#58788b" if self.isEnabled() else "#a2b4bc"),
+                    1.5,
+                    Qt.SolidLine,
+                    Qt.RoundCap,
+                    Qt.RoundJoin,
+                )
+            )
+            x, y = self.width() - 14, self.height() // 2
+            painter.drawLine(x - 4, y - 2, x, y + 2)
+            painter.drawLine(x, y + 2, x + 4, y - 2)
+
+    def wheelEvent(self, event):
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
 def combo(parent, entries, *, stretch=0):
-    w = QComboBox()
+    w = Select()
     for key, name in entries:
         w.addItem(str(name), key)
     parent.addWidget(w, stretch)
@@ -349,3 +376,79 @@ class Runner(QObject):
                 except Exception as exc:
                     notice(self.parent(), "请刷新后重试", safe_text(exc))
                 break
+
+
+# Align with the native host without depending on its global stylesheet.
+CSS += """
+QMainWindow#center, QWidget#desk, QWidget#orderDesk {background:transparent;}
+QFrame#sheet {border-color:#dce6eb;border-radius:12px;}
+QLabel#title {font-size:22px;color:#102e3b;font-weight:700;}
+QLabel#muted {color:#627c8c;}
+QLabel#caption {font-size:14px;font-weight:600;color:#183643;}
+QLabel#section {font-size:16px;font-weight:700;color:#142f40;}
+QLabel#number {font-weight:700;font-size:23px;color:#112f3d;}
+QPushButton {padding:6px 12px;border-radius:7px;}
+QPushButton#primary {background:#067a69;border-color:#067a69;}
+QPushButton#primary:hover {background:#056455;}
+QPushButton#link:hover {background:#e1f3ee;color:#005e50;}
+QPushButton#soft {background:#e6f4f1;color:#026e60;border-color:#cee7e2;font-weight:600;}
+QPushButton#soft:hover {background:#d5eee7;border-color:#9ed6cc;}
+QPushButton#primary:disabled,QPushButton#soft:disabled {color:#8ea4ad;background:#edf2f4;border-color:#e2ebee;}
+QHeaderView::section {padding:9px 5px;color:#60788a;background:#f3f7fa;}
+QTableWidget {border-radius:9px;background:white;alternate-background-color:#fff;border-color:#dee7ed;}
+QTableWidget::item {border-bottom:1px solid #edf2f5;}
+QTableWidget::item:hover {background:#f4f9fa;}
+QTableWidget::item:selected {background:#e7f5f1;}
+QLineEdit,QComboBox,QSpinBox,QPlainTextEdit {border-radius:7px;}
+QComboBox::drop-down {border:none;width:24px;}
+QComboBox::down-arrow {image:none;width:0;height:0;}
+QComboBox:hover {border-color:#89baaf;}
+QTableView {background:#ffffff;border:1px solid #dae5ea;border-radius:9px;alternate-background-color:#fafcfd;selection-background-color:#e0f3ef;}
+QTableView::item {padding:5px;border:0;border-bottom:1px solid #edf2f5;}
+QScrollBar:vertical {background:transparent;width:9px;margin:0;}
+QScrollBar:horizontal {background:transparent;height:9px;margin:0;}
+QScrollBar::handle {background:#c8d6dd;min-height:26px;min-width:26px;border-radius:4px;}
+QScrollBar::handle:hover {background:#99b2bd;}
+QScrollBar::add-page,QScrollBar::sub-page,QScrollBar::sub-line,QScrollBar::add-line {background:transparent;height:0;width:0;}
+"""
+
+
+def symbol(name, color="#087a6a", size=22, *, tile=False):
+    """Use the host's high-DPI glyphs. Standalone widget tests may omit the desktop host."""
+    from PySide6.QtGui import QPixmap
+
+    try:
+        from a1risk.workspace_ui import glyph
+    except ImportError:
+        image = QPixmap(size, size)
+        image.fill(Qt.transparent)
+        return image
+    return glyph(name, color, size, tile)
+
+
+def decorate(btn, name, color="#087a6a"):
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QIcon
+
+    btn.setIcon(QIcon(symbol(name, color, 18)))
+    btn.setIconSize(QSize(17, 17))
+    return btn
+
+
+def time_text(seconds):
+    if seconds is None:
+        return "待核"
+    minutes = max(1, int(seconds + 59) // 60) if seconds else 0
+    h, m = divmod(minutes, 60)
+    return (f"{h} 小时" + (f" {m} 分" if m else "")) if h else f"{m} 分"
+
+
+def mass_text(grams):
+    if grams is None:
+        return "待核"
+    return f"{grams / 1000:.2f} kg" if grams >= 1000 else f"{grams:.1f} g"
+
+
+def total(rows, field):
+    values = [row[field] for row in rows]
+    return None if None in values else sum(values)

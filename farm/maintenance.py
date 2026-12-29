@@ -318,7 +318,10 @@ class Maintenance(QWidget):
                 f"已暂缓 {data['held_jobs']} 项任务，{data['unknown_runs']} 台需核对。"
                 f"\n回滚备份\n{data['rollback']}",
             )
-            self.win.close()
+            if self.win.session:
+                self.win.session.after_restore(self.win)
+            else:
+                self.win.close()
 
         self.win.exclusive("正在验证备份与回滚文件…", lambda: restore(self.farm.root, Path(path)), done)
 

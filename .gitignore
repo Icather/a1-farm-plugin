@@ -11,6 +11,9 @@ __pycache__/
 *.jpg
 *.png
 !docs/设备看板.png
+!docs/插件管理.png
+!docs/打印下单.png
+!docs/队列管理.png
 !docs/任务选项.png
 !docs/派单预检.png
 *.mov

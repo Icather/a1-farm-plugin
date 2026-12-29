@@ -8,6 +8,7 @@ from itertools import count
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
+from .widgets import Select
 
 
 _ACCENT = "#087F72"
@@ -195,7 +196,7 @@ class LibraryPage(QtWidgets.QWidget):
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._filter)
         toolbar.addWidget(self._search, 1)
-        self._folders = QtWidgets.QComboBox()
+        self._folders = Select()
         self._folders.setAccessibleName("筛选文件夹")
         self._folders.setMinimumContentsLength(11)
         self._folders.setSizeAdjustPolicy(
@@ -216,7 +217,9 @@ class LibraryPage(QtWidgets.QWidget):
         self._table.setModel(self._model)
         self._table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.setAlternatingRowColors(True)
+        self._table.setAlternatingRowColors(False)
+        self._table.verticalHeader().setDefaultSectionSize(44)
+        self._table.horizontalHeader().setDefaultAlignment(QtCore.Qt.AlignLeft|QtCore.Qt.AlignVCenter)
         self._table.setShowGrid(False)
         self._table.verticalHeader().hide()
         header = self._table.horizontalHeader()
@@ -229,9 +232,10 @@ class LibraryPage(QtWidgets.QWidget):
         splitter.addWidget(self._table)
 
         panel = QtWidgets.QWidget()
-        panel.setMinimumWidth(238)
+        panel.setMinimumWidth(260)
+        panel.setObjectName("sheet")
         side = QtWidgets.QVBoxLayout(panel)
-        side.setContentsMargins(8, 0, 0, 0)
+        side.setContentsMargins(14, 14, 14, 14)
         side.setSpacing(6)
         self._name = QtWidgets.QLabel()
         self._name.setObjectName("title")
