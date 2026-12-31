@@ -11,7 +11,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .widgets import Select
 
 
-_ACCENT = "#087F72"
+_ACCENT = "#aec0dd"
 _JOB_IDS = count(1)
 
 
@@ -127,6 +127,8 @@ class _Preview(QtWidgets.QLabel):
         self._image = QtGui.QPixmap()
         if data:
             self._image.loadFromData(data, "PNG")
+        self.setFixedHeight(138 if not self._image.isNull() else 20)
+        self.setVisible(not self._image.isNull() or message != "无缩略图")
         self.setText(message)
         self._scale()
 
@@ -180,11 +182,6 @@ class LibraryPage(QtWidgets.QWidget):
         self.reload()
 
     def _build(self):
-        self.setStyleSheet(
-            "LibraryPage { background: white; color: #27312f; }"
-            "QTableView { alternate-background-color: #f5f8f7; "
-            "selection-background-color: #e0f2ee; selection-color: #20312d; }"
-        )
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
@@ -237,30 +234,42 @@ class LibraryPage(QtWidgets.QWidget):
         side = QtWidgets.QVBoxLayout(panel)
         side.setContentsMargins(14, 14, 14, 14)
         side.setSpacing(6)
+        # Details scroll independently of the controls. Fixed-size thumbnails must
+        # never push filenames, material amounts or print actions on top of each other.
+        scroll = QtWidgets.QScrollArea()
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        info = QtWidgets.QWidget()
+        details = QtWidgets.QVBoxLayout(info)
+        details.setContentsMargins(0, 0, 3, 0)
+        details.setSpacing(6)
+        scroll.setWidget(info)
+        info.setAutoFillBackground(False)
+        side.addWidget(scroll, 1)
+        self._details = scroll
         self._name = QtWidgets.QLabel()
-        self._name.setObjectName("title")
+        self._name.setObjectName("section")
         self._name.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self._name.setWordWrap(True)
         self._name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self._name.setMaximumHeight(48)
-        side.addWidget(self._name)
+        details.addWidget(self._name)
         self._meta = QtWidgets.QLabel()
         self._meta.setObjectName("muted")
         self._meta.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self._meta.setWordWrap(True)
         self._meta.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        side.addWidget(self._meta)
+        details.addWidget(self._meta)
         self._preview_widget = _Preview()
-        side.addWidget(self._preview_widget)
+        details.addWidget(self._preview_widget)
         self._material = QtWidgets.QLabel()
         self._material.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self._material.setWordWrap(True)
         self._material.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        scroll.setWidget(self._material)
-        side.addWidget(scroll, 1)
+        details.addWidget(self._material)
+        details.addStretch()
         self._predict_button = self._button("查看炸单预测", self._prediction, side)
         actions = QtWidgets.QHBoxLayout()
         self._direct_button = self._button(
@@ -440,6 +449,7 @@ class LibraryPage(QtWidgets.QWidget):
         self._preview_timer.stop()
         self._preview_ticket = None
         self._preview_id = plate["id"] if plate else None
+        self._details.verticalScrollBar().setValue(0)
         if plate is None:
             self._name.setText("选择一个切片盘")
             self._meta.clear()

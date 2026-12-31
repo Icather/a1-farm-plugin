@@ -13,6 +13,7 @@ import zipfile
 BASE = Path(__file__).resolve().parent
 COMMON = (
     "__init__",
+    "ai_common",
     "session",
     "devices",
     "engine",
@@ -24,19 +25,22 @@ COMMON = (
     "widgets",
 )
 QUEUE_MODULES = COMMON + (
+    "ai_queue",
+    "dispatch_info",
     "backup",
     "dashboard",
     "jobs_ui",
     "library_ui",
     "maintenance",
     "network_ui",
+    "project_board",
     "queue_summary",
     "report_ui",
     "share",
     "share_ui",
     "window",
 )
-ORDER_MODULES = COMMON + ("orders_ui", "order_widgets")
+ORDER_MODULES = COMMON + ("ai_orders", "orders_ui", "order_widgets")
 _PACKAGES = (
     ("queue", "a1_print_queue", "队列管理", QUEUE_MODULES),
     ("orders", "a1_print_orders", "打印下单", ORDER_MODULES),

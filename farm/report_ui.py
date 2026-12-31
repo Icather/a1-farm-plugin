@@ -2,16 +2,31 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from collections import Counter
 from datetime import datetime, time, timedelta
 from html import escape
+from math import ceil
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QDate, QModelIndex, QPointF, QRectF, QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QPainter, QPalette, QPen
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QDate,
+    QEasingCurve,
+    QEvent,
+    QModelIndex,
+    QPointF,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QVariantAnimation,
+)
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDateEdit,
     QFileDialog,
@@ -21,19 +36,32 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QTabWidget,
     QTableView,
-    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 
-from .widgets import CheckBox, Select
+from .widgets import CheckBox, Select, palette
+
+try:
+    from a1risk.motion import animate as _animate, cancel as _cancel_animation
+except ImportError:  # The plugin also runs independently and on older hosts.
+    _animate = _cancel_animation = None
 
 
-_TEAL = "#087F72"
-_COVERAGE = "#516A83"
+_BACKGROUND = "#111214"
+_SURFACE = "#191a1e"
+_CONTROL = "#22242a"
+_LINE = "#303238"
+_TEXT = "#e4e6eb"
+_MUTED = "#a9acb5"
+_UTILIZATION = "#b1c1df"
+_COVERAGE = "#b0a396"
+_CHART_KEYS = "左右方向键逐段查看，Home 和 End 跳转，Esc 关闭数据浮层"
+_REVEAL_KEY = "trend_reveal"
 _STATES = {
     "accepted": "已受理",
     "uploading": "上传中",
@@ -70,55 +98,54 @@ _COLUMNS = (
     ("device", "设备 ID", 110),
     ("id", "流水 ID", 140),
 )
-_REPORT_STYLE = """
-    QWidget#reportPage, QWidget#reportTrend, QWidget#reportHistory { background: #fff; }
-    QWidget#reportPage QLabel, QWidget#reportPage QCheckBox { color: #253736; }
-    QWidget#reportPage QLabel#muted { color: #516361; }
-    QWidget#reportPage QComboBox, QWidget#reportPage QLineEdit, QWidget#reportPage QDateEdit {
-        color: #253736; background: #fff; border: 1px solid #b8c9c6; border-radius: 4px; padding: 3px; }
-    QWidget#reportPage QComboBox QLineEdit { border: 0; padding: 0; }
-    QWidget#reportPage QDateEdit:disabled { color: #687875; background: #f2f6f5; }
-    QWidget#reportPage QPushButton { color: #253736; background: #eef5f3;
-        border: 1px solid #b8c9c6; border-radius: 4px; padding: 4px 11px; }
-    QWidget#reportPage QPushButton#primary { color: #fff; background: #087f72; border-color: #087f72; }
-    QTabWidget#reportTabs::pane { border: 1px solid #dce5e3; background: #fff; }
-    QTabWidget#reportTabs QTabBar::tab { background: #f2f6f5; color: #344745;
-        padding: 6px 15px; border-bottom: 2px solid #dce5e3; }
-    QTabWidget#reportTabs QTabBar::tab:selected { background: #fff; color: #087f72;
-        border-bottom: 2px solid #087f72; }
-    QFrame[reportCard="true"] { background: #f4f9f8; border: 1px solid #dce9e6; border-radius: 7px; }
-    QWidget#reportPage QLabel[reportMetric="true"] { color: #087f72; font-size: 22px; font-weight: bold; }
-    QWidget#reportPage QLabel[reportLegend="printing"] { color: #087f72; }
-    QWidget#reportPage QLabel[reportLegend="coverage"] { color: #516a83; }
-    QTableView#reportTable { background: #fff; alternate-background-color: #f5f9f8;
-        color: #253736; border: 1px solid #dce5e3; gridline-color: #e6edeb;
-        selection-background-color: #d6eee9; selection-color: #193c36; }
-    QTableView#reportTable QHeaderView::section { background: #f2f6f5; color: #344745;
-        border: 0; border-right: 1px solid #dce5e3; border-bottom: 1px solid #dce5e3; padding: 4px; }
+_NUMERIC_COLUMNS = {"start", "end", "cleared", "grams", "serial", "device", "id"}
+_REPORT_STYLE = f"""
+    QWidget#reportPage, QWidget#reportTrend, QWidget#reportHistory {{ background: {_BACKGROUND}; }}
+    QTabWidget#reportTabs::pane {{ border: 0; border-top: 1px solid {_LINE}; }}
+    QTabWidget#reportTabs QTabBar::tab {{
+        color: {_MUTED}; background: transparent; padding: 7px 14px;
+        border: 0; border-bottom: 2px solid transparent; }}
+    QTabWidget#reportTabs QTabBar::tab:hover {{ color: {_TEXT}; }}
+    QTabWidget#reportTabs QTabBar::tab:selected {{
+        color: {_UTILIZATION}; border-bottom-color: {_UTILIZATION}; font-weight: 600; }}
+    QWidget#reportPage QComboBox QLineEdit, QWidget#reportPage QDateEdit QLineEdit {{
+        background: transparent; border: 0; padding: 0; min-height: 0; }}
+    QFrame[reportPanel="true"] {{
+        background: {_SURFACE}; border: 1px solid {_LINE}; border-radius: 8px; }}
+    QLabel[reportCaption="true"], QWidget#reportPage QLabel#muted {{ color: {_MUTED}; }}
+    QLabel[reportMetric] {{
+        color: {_UTILIZATION}; font-family: "Cascadia Mono", "Consolas", monospace;
+        font-size: 24px; font-weight: 600; }}
+    QLabel[reportMetric="coverage"] {{ color: {_COVERAGE}; }}
+    QLabel[reportLegend="printing"] {{ color: {_UTILIZATION}; }}
+    QLabel[reportLegend="coverage"] {{ color: {_COVERAGE}; }}
+    QTableView#reportTable {{
+        background: {_SURFACE}; alternate-background-color: #1e2024;
+        color: {_TEXT}; border: 1px solid {_LINE}; border-radius: 7px;
+        selection-background-color: #333d50; selection-color: {_TEXT}; outline: 0; }}
+    QTableView#reportTable::item {{ border-bottom: 1px solid {_LINE}; padding: 0 7px; }}
+    QTableView#reportTable::item:hover {{ background: #292c33; }}
+    QTableView#reportTable::item:selected {{ background: #333d50; color: {_TEXT}; }}
+    QTableView#reportTable QHeaderView {{ background: {_CONTROL}; }}
+    QTableView#reportTable QHeaderView::section {{
+        background: {_CONTROL}; color: {_MUTED}; border: 0;
+        border-bottom: 1px solid {_LINE}; padding: 6px 7px; font-weight: 600; }}
 """
 
 
-def _light_palette() -> QPalette:
-    palette = QPalette()
-    role = QPalette.ColorRole
-    for member, color in (
-        (role.Window, "#ffffff"),
-        (role.Base, "#ffffff"),
-        (role.AlternateBase, "#f5f9f8"),
-        (role.WindowText, "#253736"),
-        (role.Text, "#253736"),
-        (role.ButtonText, "#253736"),
-        (role.Button, "#eef5f3"),
-        (role.PlaceholderText, "#627773"),
-        (role.Highlight, "#d6eee9"),
-        (role.HighlightedText, "#193c36"),
-        (role.ToolTipBase, "#f4f9f8"),
-        (role.ToolTipText, "#253736"),
-    ):
-        palette.setColor(member, QColor(color))
-    for member in (role.WindowText, role.Text, role.ButtonText):
-        palette.setColor(QPalette.ColorGroup.Disabled, member, QColor("#687875"))
-    return palette
+def _numeric_font(font: QFont) -> QFont:
+    result = QFont(font)
+    fallback = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+    result.setFamilies(["Cascadia Mono", "Consolas", fallback])
+    return result
+
+
+def _reduce_motion() -> bool:
+    app = QApplication.instance()
+    configured = app.property("a1ReduceMotion")
+    if configured is not None:
+        return bool(configured)
+    return os.environ.get("A1_REDUCE_MOTION", "").strip().lower() in ("1", "true", "on", "yes")
 
 
 def _percentage(value: float | None) -> str:
@@ -160,71 +187,161 @@ class _TrendChart(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("利用率与采样覆盖率趋势图")
-        self.setMinimumHeight(215)
+        self.setAccessibleDescription(_CHART_KEYS)
+        self.setMinimumHeight(138)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.result: dict = {}
+        self._filter_key: tuple[str, str | None] | None = None
+        self._selected_index: int | None = None
+        self._keyboard_selection = False
+        self._reveal_pending = True
+        self._has_revealed = False
+        self._reveal_progress = 1.0
+        self._reveal_series: tuple[tuple[QSize, float, QRectF], QPixmap] | None = None
+        self._local_reveal = None
+        if _animate is None:
+            self._local_reveal = QVariantAnimation(self)
+            self._local_reveal.setStartValue(0.0)
+            self._local_reveal.setEndValue(1.0)
+            self._local_reveal.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._local_reveal.valueChanged.connect(self._set_reveal_progress)
 
-    def set_result(self, result: dict) -> None:
+    def set_result(self, result: dict, filter_key: tuple[str, str | None]) -> None:
+        self._reveal_series = None
+        if filter_key != self._filter_key:
+            self._filter_key = filter_key
+            self._reveal_pending = True
+            self._select_point(None)
+            self._finish_reveal()
         self.result = result
+        count = len(self._points())
+        if not count:
+            self._select_point(None)
+            self._finish_reveal()
+        elif self._selected_index is not None:
+            self._select_point(min(self._selected_index, count - 1), keyboard=self._keyboard_selection)
+        self._start_reveal_if_needed()
         self.update()
 
-    def _plot(self) -> QRectF:
+    def _points(self) -> list[dict]:
+        return self.result.get("points", []) if self.result.get("observed_seconds") else []
+
+    def _start_reveal_if_needed(self) -> None:
+        if not self._reveal_pending or not self.isVisible():
+            return
+        points = self._points()
+        if not points:
+            return
+        self._reveal_pending = False
+        duration = 230 if self._has_revealed else 360
+        self._has_revealed = True
+        if _reduce_motion():
+            self._finish_reveal()
+            return
+        # Prepare the unchanged curves before the clock starts its first frame.
+        plot = self._plot(QFontMetrics(_numeric_font(self.font()), self))
+        if plot.width() > 0 and plot.height() > 0:
+            self._reveal_pixmap(plot, points)
+        if _animate is not None:
+            _animate(self, _REVEAL_KEY, 0.0, 1.0, self._set_reveal_progress,
+                     duration, curve=QEasingCurve.Type.OutCubic)
+        elif self._local_reveal is not None:
+            self._local_reveal.setDuration(duration)
+            self._set_reveal_progress(0.0)
+            self._local_reveal.start()
+
+    def _set_reveal_progress(self, progress: float) -> None:
+        self._reveal_progress = progress
+        self.update()
+
+    def _finish_reveal(self) -> None:
+        self._reveal_series = None
+        if _cancel_animation is not None:
+            _cancel_animation(self, _REVEAL_KEY)
+        elif self._local_reveal is not None:
+            self._local_reveal.stop()
+        if self._reveal_progress != 1.0:
+            self._set_reveal_progress(1.0)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._start_reveal_if_needed()
+
+    def hideEvent(self, event) -> None:
+        self._finish_reveal()
+        self._select_point(None)
+        self.unsetCursor()
+        super().hideEvent(event)
+
+    def _plot(self, metrics: QFontMetrics) -> QRectF:
+        label_width = metrics.horizontalAdvance("100%")
         return QRectF(
-            self.fontMetrics().horizontalAdvance("100%") + 16,
-            13,
-            self.width() - self.fontMetrics().horizontalAdvance("100%") - 39,
-            self.height() - 45,
+            label_width + 11,
+            11,
+            self.width() - label_width - 29,
+            self.height() - metrics.height() - 23,
         )
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#ffffff"))
-        plot = self._plot()
+        painter.setFont(_numeric_font(self.font()))
+        metrics = painter.fontMetrics()
+        plot = self._plot(metrics)
         if plot.width() <= 0 or plot.height() <= 0:
             return
-        points = self.result.get("points", [])
-        if not self.result.get("observed_seconds"):
-            painter.setPen(QColor("#516361"))
+        if self.hasFocus():
+            painter.setPen(QPen(QColor("#626c80"), 1))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
+        points = self._points()
+        if not points:
+            painter.setFont(self.font())
+            painter.setPen(QColor(_MUTED))
             painter.drawText(plot, Qt.AlignmentFlag.AlignCenter, "暂无趋势数据")
             return
 
-        metrics = painter.fontMetrics()
+        label_width = metrics.horizontalAdvance("100%")
+        divisions = 4 if plot.width() >= 260 else 2
         for amount in (0, 25, 50, 75, 100):
             y = plot.bottom() - plot.height() * amount / 100
-            painter.setPen(QColor("#e0e8e6"))
+            painter.setPen(QColor(_LINE))
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-            painter.setPen(QColor("#516361"))
-            label = f"{amount}%"
+            painter.setPen(QColor(_MUTED))
             painter.drawText(
-                QPointF(plot.left() - metrics.horizontalAdvance(label) - 8, y + metrics.ascent() / 2 - 1),
-                label,
+                QRectF(plot.left() - label_width - 8, y - metrics.height() / 2, label_width, metrics.height()),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                f"{amount}%",
             )
 
-        for key, color, style in (
-            ("coverage", _COVERAGE, Qt.PenStyle.DashLine),
-            ("utilization", _TEAL, Qt.PenStyle.SolidLine),
-        ):
-            painter.setPen(QPen(QColor(color), 2, style))
-            previous = None
-            for index, point in enumerate(points):
-                value = point[key]
-                if value is None:
-                    previous = None
-                    continue
-                at = QPointF(
-                    plot.left() + plot.width() * (index + 0.5) / len(points),
-                    plot.bottom() - plot.height() * value / 100,
-                )
-                if previous is not None:
-                    painter.drawLine(previous, at)
-                painter.drawEllipse(at, 1.4, 1.4)
-                previous = at
+        for index in range(divisions + 1):
+            x = plot.left() + plot.width() * index / divisions
+            painter.setPen(QColor(_LINE))
+            painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
 
-        painter.setPen(QColor("#516361"))
+        index = self._selected_index
+        if index is not None:
+            x = self._point_x(plot, index, len(points))
+            painter.setPen(QPen(QColor(_MUTED), 1, Qt.PenStyle.DotLine))
+            painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+
+        painter.save()
+        revealing = self._reveal_progress < 1.0
+        if revealing or self._reveal_series is not None:
+            if revealing:
+                painter.setClipRect(QRectF(0, 0, plot.left() + plot.width() * self._reveal_progress, self.height()))
+                painter.setOpacity(0.55 + 0.45 * self._reveal_progress)
+            painter.drawPixmap(0, 0, self._reveal_pixmap(plot, points))
+            if not revealing:
+                self._reveal_series = None
+        else:
+            self._draw_series(painter, plot, points)
+        painter.restore()
+
+        painter.setPen(QColor(_MUTED))
         time_format = "%H:%M" if self.result["period"] == "24h" else "%m-%d"
-        for index in range(5):
-            fraction = index / 4
+        for tick in range(divisions + 1):
+            fraction = tick / divisions
             stamp = self.result["start"] + fraction * (self.result["end"] - self.result["start"])
             text = _date_time(stamp).strftime(time_format)
             width = metrics.horizontalAdvance(text)
@@ -233,25 +350,233 @@ class _TrendChart(QWidget):
                 QPointF(max(0, min(x, self.width() - width)), plot.bottom() + metrics.height() + 6), text
             )
 
-    def mouseMoveEvent(self, event) -> None:
-        plot = self._plot()
-        points = self.result.get("points", [])
-        if not self.result.get("observed_seconds") or not plot.contains(event.position()):
-            QToolTip.hideText()
-            return
-        fraction = (event.position().x() - plot.left()) / plot.width()
-        index = min(len(points) - 1, int(fraction * len(points)))
+        if index is not None:
+            self._draw_inspection(painter, plot, index, points)
+
+    @staticmethod
+    def _point_x(plot: QRectF, index: int, count: int) -> float:
+        return plot.left() + plot.width() * (index + 0.5) / count
+
+    def _reveal_pixmap(self, plot: QRectF, points: list[dict]) -> QPixmap:
+        ratio = self.devicePixelRatioF()
+        key = (self.size(), ratio, plot)
+        if self._reveal_series is None or self._reveal_series[0] != key:
+            pixmap = QPixmap(ceil(self.width() * ratio), ceil(self.height() * ratio))
+            pixmap.setDevicePixelRatio(ratio)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._draw_series(painter, plot, points)
+            painter.end()
+            self._reveal_series = (key, pixmap)
+        return self._reveal_series[1]
+
+    def _draw_series(self, painter: QPainter, plot: QRectF, points: list[dict]) -> None:
+        for key, color, style in (
+            ("coverage", _COVERAGE, Qt.PenStyle.DashLine),
+            ("utilization", _UTILIZATION, Qt.PenStyle.SolidLine),
+        ):
+            path = QPainterPath()
+            has_previous = False
+            isolated_points = []
+            hovered_point = None
+            for index, point in enumerate(points):
+                value = point[key]
+                if value is None:
+                    has_previous = False
+                    continue
+                at = QPointF(
+                    self._point_x(plot, index, len(points)),
+                    plot.bottom() - plot.height() * value / 100,
+                )
+                if has_previous:
+                    path.lineTo(at)
+                else:
+                    path.moveTo(at)
+                    if index + 1 == len(points) or points[index + 1][key] is None:
+                        isolated_points.append(at)
+                has_previous = True
+                if index == self._selected_index:
+                    hovered_point = at
+            painter.setPen(QPen(QColor(color), 2, style, Qt.PenCapStyle.RoundCap))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            for at in isolated_points:
+                painter.drawEllipse(at, 2, 2)
+            if hovered_point is not None:
+                painter.setPen(QPen(QColor(_SURFACE), 2))
+                painter.drawEllipse(hovered_point, 4.5, 4.5)
+
+    def _inspection(self, index: int, points: list[dict]) -> tuple[str, str, str]:
         point = points[index]
         begin = _date_time(point["time"]).strftime("%m-%d %H:%M")
         end = _date_time(
             points[index + 1]["time"] if index + 1 < len(points) else self.result["end"]
         ).strftime("%m-%d %H:%M")
-        QToolTip.showText(
-            event.globalPosition().toPoint(),
-            f"{begin} 至 {end}\n利用率 {_percentage(point['utilization'])}"
-            f"\n采样覆盖率 {_percentage(point['coverage'])}",
-            self,
-        )
+        return f"{begin} 至 {end}", _percentage(point["utilization"]), _percentage(point["coverage"])
+
+    def _draw_inspection(self, painter: QPainter, plot: QRectF, index: int, points: list[dict]) -> None:
+        interval, utilization, coverage = self._inspection(index, points)
+        number_font = painter.font()
+        number_metrics = painter.fontMetrics()
+        text_font = self.font()
+        text_metrics = QFontMetrics(text_font)
+        row_height = max(number_metrics.height(), text_metrics.height()) + 3
+        width = max(
+            number_metrics.horizontalAdvance(interval),
+            text_metrics.horizontalAdvance("采样覆盖率") + 18 + number_metrics.horizontalAdvance("100.0%"),
+        ) + 22
+        point_x = self._point_x(plot, index, len(points))
+        x = point_x + 12 if point_x + 12 + width <= self.width() - 4 else point_x - 12 - width
+        card = QRectF(max(4, x), plot.top() + 5, width, row_height * 3 + 14)
+        painter.setPen(QPen(QColor("#444955"), 1))
+        painter.setBrush(QColor("#252831"))
+        painter.drawRoundedRect(card, 6, 6)
+        line = card.adjusted(11, 7, -11, 0)
+        line.setHeight(row_height)
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        painter.setPen(QColor(_TEXT))
+        painter.drawText(line, left, interval)
+        for label, value, color in (
+            ("利用率", utilization, _UTILIZATION),
+            ("采样覆盖率", coverage, _COVERAGE),
+        ):
+            line.translate(0, row_height)
+            painter.setFont(text_font)
+            painter.setPen(QColor(_TEXT))
+            painter.drawText(line, left, label)
+            painter.setFont(number_font)
+            painter.setPen(QColor(color))
+            painter.drawText(line, right, value)
+
+    def _select_point(self, index: int | None, *, keyboard: bool = False) -> None:
+        changed = (index, keyboard) != (self._selected_index, self._keyboard_selection)
+        self._selected_index = index
+        self._keyboard_selection = keyboard
+        if index is not None:
+            self._finish_reveal()
+        if keyboard and index is not None:
+            interval, utilization, coverage = self._inspection(index, self._points())
+            self.setAccessibleDescription(f"{interval}，利用率 {utilization}，采样覆盖率 {coverage}。{_CHART_KEYS}")
+        elif self.accessibleDescription() != _CHART_KEYS:
+            self.setAccessibleDescription(_CHART_KEYS)
+        if changed:
+            self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        plot = self._plot(QFontMetrics(_numeric_font(self.font())))
+        points = self._points()
+        if not points or not plot.contains(event.position()):
+            self._leave_plot()
+            return
+        fraction = (event.position().x() - plot.left()) / plot.width()
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self._select_point(min(len(points) - 1, int(fraction * len(points))))
+
+    def event(self, event) -> bool:
+        if (
+            event.type() == QEvent.Type.ShortcutOverride
+            and event.key() == Qt.Key.Key_Escape
+            and self._selected_index is not None
+        ):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        count = len(self._points())
+        if key == Qt.Key.Key_Escape and self._selected_index is not None:
+            self._select_point(None)
+        elif count and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End):
+            if key == Qt.Key.Key_Home:
+                index = 0
+            elif key == Qt.Key.Key_End:
+                index = count - 1
+            elif key == Qt.Key.Key_Right:
+                index = 0 if self._selected_index is None else min(count - 1, self._selected_index + 1)
+            else:
+                index = count - 1 if self._selected_index is None else max(0, self._selected_index - 1)
+            self._select_point(index, keyboard=True)
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        if self._keyboard_selection:
+            self._select_point(None)
+        self.update()
+
+    def _leave_plot(self) -> None:
+        self.unsetCursor()
+        if not self._keyboard_selection:
+            self._select_point(None)
+
+    def leaveEvent(self, event) -> None:
+        self._leave_plot()
+        super().leaveEvent(event)
+
+
+class _HistoryFilters(QWidget):
+    def __init__(self, fields: tuple[tuple[str, QWidget], ...]) -> None:
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(8)
+        self._cells = []
+        for label, field in fields:
+            cell = QWidget()
+            row = QHBoxLayout(cell)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            caption = QLabel(label)
+            caption.setBuddy(field)
+            field.setAccessibleName(label)
+            row.addWidget(caption)
+            row.addWidget(field, 1)
+            self._cells.append(cell)
+        self._columns = 0
+        self._arrange(2)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # Use the two-column minimum even while the active grid has four columns.
+        self.setMinimumWidth(self._minimum_width(2))
+        self._arrange_for_width(self.width())
+
+    def _minimum_width(self, columns: int) -> int:
+        return sum(
+            max(cell.minimumSizeHint().width() for cell in self._cells[column::columns])
+            for column in range(columns)
+        ) + (columns - 1) * self._grid.spacing()
+
+    def _arrange(self, columns: int) -> None:
+        if columns == self._columns:
+            return
+        self._columns = columns
+        for cell in self._cells:
+            self._grid.removeWidget(cell)
+        for column in range(4):
+            self._grid.setColumnStretch(column, int(column < columns))
+        for index, cell in enumerate(self._cells):
+            self._grid.addWidget(cell, index // columns, index % columns)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._arrange_for_width(event.size().width())
+
+    def _arrange_for_width(self, width: int) -> None:
+        self._arrange(4 if width >= max(632, self._minimum_width(4) + 24) else 2)
 
 
 def _display_job_value(key: str, value) -> str:
@@ -277,6 +602,7 @@ class _JobsModel(QAbstractTableModel):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.rows: list[dict] = []
+        self._number_font = _numeric_font(parent.font())
 
     def set_rows(self, rows: list[dict]) -> None:
         self.beginResetModel()
@@ -295,8 +621,14 @@ class _JobsModel(QAbstractTableModel):
         return None
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if index.isValid() and role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
-            key = _COLUMNS[index.column()][0]
+        if not index.isValid():
+            return None
+        key = _COLUMNS[index.column()][0]
+        if key in _NUMERIC_COLUMNS and role == Qt.ItemDataRole.FontRole:
+            return self._number_font
+        if key == "grams" and role == Qt.ItemDataRole.TextAlignmentRole:
+            return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
             row = self.rows[index.row()]
             value = row.get(key)
             if key == "name" and not value:
@@ -316,9 +648,8 @@ class ReportPage(QWidget):
         self._reports = reports
         self._admin = admin
         self.setObjectName("reportPage")
-        self.setPalette(_light_palette())
+        palette(self)
         self.setStyleSheet(_REPORT_STYLE)
-        self.setMinimumSize(830, 530)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -345,6 +676,8 @@ class ReportPage(QWidget):
         controls.addWidget(self._period)
         self._trend_group = Select()
         self._trend_group.setAccessibleName("趋势设备分组")
+        self._trend_group.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._trend_group.setMinimumContentsLength(6)
         controls.addWidget(self._trend_group)
         controls.addStretch()
         refresh = QPushButton("刷新")
@@ -356,28 +689,37 @@ class ReportPage(QWidget):
         self._metrics: dict[str, QLabel] = {}
         for key, label in (("live", "实时利用率"), ("utilization", "时段利用率"), ("coverage", "采样覆盖率")):
             card = QFrame()
-            card.setProperty("reportCard", True)
+            card.setProperty("reportPanel", True)
             card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(12, 6, 12, 6)
-            card_layout.setSpacing(0)
-            card_layout.addWidget(QLabel(label))
+            card_layout.setContentsMargins(12, 8, 12, 8)
+            card_layout.setSpacing(3)
+            caption = QLabel(label)
+            caption.setProperty("reportCaption", True)
+            card_layout.addWidget(caption)
             value = QLabel("—")
             value.setAccessibleName(label)
-            value.setProperty("reportMetric", True)
+            value.setProperty("reportMetric", key)
             self._metrics[key] = value
             card_layout.addWidget(value)
             cards.addWidget(card, 1)
         layout.addLayout(cards)
 
+        chart_panel = QFrame()
+        chart_panel.setProperty("reportPanel", True)
+        chart_layout = QVBoxLayout(chart_panel)
+        chart_layout.setContentsMargins(11, 9, 11, 5)
+        chart_layout.setSpacing(4)
         legend = QHBoxLayout()
+        legend.setSpacing(14)
         for kind, label in (("printing", "实线 · 利用率"), ("coverage", "虚线 · 采样覆盖率")):
             item = QLabel(label)
             item.setProperty("reportLegend", kind)
             legend.addWidget(item)
         legend.addStretch()
-        layout.addLayout(legend)
+        chart_layout.addLayout(legend)
         self._chart = _TrendChart()
-        layout.addWidget(self._chart, 1)
+        chart_layout.addWidget(self._chart, 1)
+        layout.addWidget(chart_panel, 1)
         self._trend_status = QLabel()
         self._trend_status.setObjectName("muted")
         self._trend_status.setWordWrap(True)
@@ -393,7 +735,6 @@ class ReportPage(QWidget):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(13, 12, 13, 12)
         layout.setSpacing(8)
-        filters = QGridLayout()
         self._device = Select()
         self._group = Select()
         self._model = Select()
@@ -428,17 +769,7 @@ class ReportPage(QWidget):
             ("起始日", self._after),
             ("截止日", self._before),
         )
-        for index, (label, field) in enumerate(fields):
-            cell = QHBoxLayout()
-            caption = QLabel(label)
-            caption.setBuddy(field)
-            field.setAccessibleName(label)
-            cell.addWidget(caption)
-            cell.addWidget(field, 1)
-            filters.addLayout(cell, index // 4, index % 4)
-        for column in range(4):
-            filters.setColumnStretch(column, 1)
-        layout.addLayout(filters)
+        layout.addWidget(_HistoryFilters(fields))
 
         actions = QHBoxLayout()
         self._limit_date = CheckBox("按任务开始日期筛选")
@@ -460,8 +791,11 @@ class ReportPage(QWidget):
         self._table.setObjectName("reportTable")
         self._table.setAlternatingRowColors(True)
         self._table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self._table.setShowGrid(False)
         self._table.setWordWrap(False)
+        self._table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._table.verticalHeader().hide()
+        self._table.verticalHeader().setDefaultSectionSize(29)
         self._jobs = _JobsModel(self._table)
         self._table.setModel(self._jobs)
         for index, (_, _, width) in enumerate(_COLUMNS):
@@ -501,16 +835,19 @@ class ReportPage(QWidget):
             self._refresh_history()
 
     def _refresh_trend(self) -> None:
+        period = self._period.currentData()
+        group = self._trend_group.currentData()
+        filter_key = (period, group)
         try:
-            result = self._reports.trend(self._period.currentData(), self._trend_group.currentData())
+            result = self._reports.trend(period, group)
         except (OSError, sqlite3.Error, ValueError) as error:
-            self._chart.set_result({})
+            self._chart.set_result({}, filter_key)
             for value in self._metrics.values():
                 value.setText("—")
             self._trend_status.setText(f"读取统计失败（{error}）")
             return
 
-        self._chart.set_result(result)
+        self._chart.set_result(result, filter_key)
         for key, value in self._metrics.items():
             value.setText(_percentage(result[key]))
         if not result["observed_seconds"]:

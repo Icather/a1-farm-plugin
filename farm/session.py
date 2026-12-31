@@ -70,10 +70,12 @@ def open_page(context, page_type):
     try:
         session = context.shared(SERVICE, lambda: Session(context))
     except BlockingIOError as error:
-        notice(context.window, "队列正在使用", str(error))
+        if not getattr(context, "background", False):
+            notice(context.window, "队列正在使用", str(error))
         return None
     if session.exclusive:
-        notice(context.window, "正在维护", "数据备份或恢复中，完成后再打开工作页。")
+        if not getattr(context, "background", False):
+            notice(context.window, "正在维护", "数据备份或恢复中，完成后再打开工作页。")
         return None
     if context.key in session.pages:
         return session.pages[context.key]

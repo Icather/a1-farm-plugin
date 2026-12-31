@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import struct
 import tempfile
+from threading import local
 import unicodedata
 from xml.etree import ElementTree
 import zipfile
@@ -520,6 +521,7 @@ class Library:
         self.blobs = self.root / "blobs"
         self.blobs.mkdir(parents=True, exist_ok=True)
         self.database = self.root / "library.sqlite3"
+        self._reads = local()
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.execute(
@@ -660,8 +662,25 @@ class Library:
         return self._row(row)
 
     def get(self, plate_id: str) -> dict:
+        db = getattr(self._reads, "db", None)
+        if db is not None:
+            return self._get(db, plate_id)
         with closing(self._connect()) as db:
             return self._get(db, plate_id)
+
+    @contextmanager
+    def read_session(self):
+        """让本线程在一次操作中复用本文件库的 get 查询连接。"""
+        if getattr(self._reads, "db", None) is not None:
+            yield
+            return
+        with closing(self._connect()) as db:
+            db.execute("PRAGMA query_only = ON")
+            self._reads.db = db
+            try:
+                yield
+            finally:
+                del self._reads.db
 
     def list_plates(self, query: str = "", folder: str | None = None) -> list[dict]:
         """列出切片盘。指定文件夹时筛选该层，空字符串指根目录。"""
@@ -715,6 +734,16 @@ class Library:
         if not isinstance(value, bool):
             raise LibraryError("置顶状态必须是真或假")
         return self._edit(plate_id, "UPDATE plates SET pinned = ? WHERE id = ?", int(value))
+
+    def update(self, plate_id: str, *, name=None, folder=None, pinned=None) -> dict:
+        name = _label(name, 255) if name is not None else None
+        folder = _folder(folder) if folder is not None else None
+        if pinned is not None and not isinstance(pinned, bool):
+            raise LibraryError("置顶状态必须是真或假")
+        with self._write() as db:
+            db.execute("UPDATE plates SET name=coalesce(?,name),folder=coalesce(?,folder),"
+                       "pinned=coalesce(?,pinned) WHERE id=?", (name, folder, pinned, plate_id))
+            return self._get(db, plate_id)
 
     def remove(self, plate_id: str, *, in_use: bool) -> None:
         """调用方应串行核对队列和模板引用，并传入布尔值。"""

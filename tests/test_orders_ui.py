@@ -1,9 +1,11 @@
 """Run both released API 2 workspaces in a temporary offscreen host."""
 
 import os
+import json
 from pathlib import Path
 import socket
 import sqlite3
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -205,6 +207,33 @@ class OrdersUiTests(unittest.TestCase):
         self.assertEqual(farm.store.runs(), [])
         self.assertEqual(farm.store.active(), {})
 
+    def test_disclosure_clips_without_squeezing_or_losing_choices(self):
+        host = self.host(ORDERS)
+        panel = self.launch(host, ORDERS)
+        previous = self.app.property("a1ReduceMotion")
+        self.addCleanup(self.app.setProperty, "a1ReduceMotion", previous)
+        self.app.setProperty("a1ReduceMotion", False)
+        panel.advanced.click()
+        self.wait_for(lambda: panel.extra.isVisible() and panel.extra.maximumHeight() > 10000)
+        panel.hold.click()
+        chosen = panel.hold.isChecked()
+        full = panel.extra_body.height()
+        self.assertGreater(full, 60)
+        panel.advanced.click()
+        anim = getattr(panel.extra, "_ease_reveal", None)
+        if anim is not None:
+            anim.setCurrentTime(66)
+            self.app.processEvents()
+            self.assertLess(panel.extra.height(), full)
+            self.assertEqual(panel.extra_body.height(), full)
+            self.assertLess(panel.lapse.geometry().bottom(), panel.hold.geometry().top())
+        panel.advanced.click()
+        self.wait_for(lambda: panel.extra.isVisible() and panel.extra.maximumHeight() > 10000)
+        self.assertEqual(panel.hold.isChecked(), chosen)
+        panel.advanced.click()
+        self.wait_for(panel.extra.isHidden)
+        self.assertEqual(panel.extra.maximumHeight(), 16777215)
+
     def test_orders_alone_keeps_unsubmitted_draft_and_clears_after_submit(self):
         host = self.host(ORDERS)
         ext = host.extensions
@@ -214,6 +243,9 @@ class OrdersUiTests(unittest.TestCase):
         [plate] = self.fixture(host, panel, (15,))
         self.pick_from_catalog(panel, [15])
         panel.cart[plate["id"]].step.count.setValue(3)
+        pid = panel.farm.store.save_project("工装")
+        panel.sync()
+        self.choose(panel.project, pid)
         panel.name.setText("重开草稿")
         panel.note.setText("装配前检查")
         panel.level.setChecked(False)
@@ -234,6 +266,7 @@ class OrdersUiTests(unittest.TestCase):
         [job] = panel.farm.store.jobs()
         self.assertEqual(job["copies"], 3)
         self.assertEqual(job["order_name"], "重开草稿")
+        self.assertEqual(job["project"], "工装")
         self.assertEqual(job["note"], "装配前检查")
         self.assertEqual([job["options"]["bed_leveling"], job["options"]["flow_cali"]], [False, True])
         self.assertFalse(panel.cart)
@@ -499,6 +532,140 @@ class OrdersUiTests(unittest.TestCase):
         self.assertEqual(recovered.name.text(), "卸载前草稿")
         self.assertEqual(recovered.cart[plate["id"]].step.count.value(), 4)
         self.assertEqual(recovered.farm.store.jobs()[0]["copies"], 2)
+
+    def ai_result(self, module, page, tool, before):
+        self.assertEqual(before["status"], "accepted")
+        query = tool.split(".", 1)[0] + ".operation"
+        key = {"operation_id": before["operation_id"]}
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            result = module.ai_call(page, query, key)
+            if result["status"] in {"completed", "failed", "cancelled"}:
+                return result
+            time.sleep(0.01)
+        self.fail(f"{tool} 未完成，状态 {result['status']}，后台 {list(page.runner.active)}")
+
+    def test_ai_order_and_queue_share_real_draft_and_store(self):
+        host = self.host(ORDERS, QUEUE)
+        order = self.launch(host, ORDERS)
+        queue = self.launch(host, QUEUE)
+        ordering = self.packages[ORDERS][0].module()
+        scheduling = self.packages[QUEUE][0].module()
+        [plate] = self.fixture(host, order, (15,))
+        for module, plugin, prefix in (
+            (ordering, ORDERS, "orders."), (scheduling, QUEUE, "queue.")
+        ):
+            specs = module.ai_tools(plugin)
+            self.assertTrue(specs)
+            self.assertTrue(all(t["name"].startswith(prefix) and
+                                t["inputSchema"]["additionalProperties"] is False for t in specs))
+            self.assertEqual(len(specs), len({t["name"] for t in specs}))
+        self.assertEqual(scheduling.ai_call(queue, "orders.draft", {}), {"status": "not_found"})
+
+        draft = ordering.ai_call(order, "orders.draft", {})
+        old = draft["revision"]
+        args = {"revision": old, "lines": [{"plate_id": plate["id"], "copies": 4}]}
+        bad = ordering.ai_call(order, "orders.draft_lines", {**args, "extra": True})
+        self.assertEqual(bad["status"], "failed")
+        result = self.ai_result(ordering, order, "orders.draft_lines",
+                                ordering.ai_call(order, "orders.draft_lines", args))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(order.cart[plate["id"]].step.count.value(), 4)
+        self.assertEqual(ordering.ai_call(order, "orders.submit", {"revision": old})["status"], "failed")
+
+        order.owner.setText("合成私有申请人")
+        order.note.setText("合成私有备注")
+        draft = ordering.ai_call(order, "orders.draft", {})
+        receipt = self.ai_result(ordering, order, "orders.submit",
+                                 ordering.ai_call(order, "orders.submit", {"revision": draft["revision"]}))
+        self.assertEqual(receipt["status"], "completed", receipt)
+        [job] = receipt["result"]["job_ids"]
+        read = self.ai_result(scheduling, queue, "queue.jobs",
+                              scheduling.ai_call(queue, "queue.jobs", {"job_id": job}))
+        self.assertEqual(read["status"], "completed", read)
+        self.assertEqual(read["result"]["items"][0]["copies"], 4)
+        self.assertNotIn("合成私有", json.dumps(read, ensure_ascii=False))
+        self.assert_no_dispatch(queue.farm)
+
+    def simulated_queue(self):
+        host = self.host(QUEUE)
+        queue = self.launch(host, QUEUE)
+        module = self.packages[QUEUE][0].module()
+        lab = Lab(host.root / "模拟设备", count=1)
+        lab.root.mkdir(parents=True, exist_ok=True)
+        lab.ready()
+        queue.farm = lab.farm
+        return module, queue, lab, lab.import_plate()
+
+    def test_ai_direct_print_sends_once_and_leaves_no_deferred_work(self):
+        module, queue, lab, plate = self.simulated_queue()
+        arg = {"plate_id": plate["id"], "device_id": lab.nodes[0].key}
+        pending = module.ai_call(queue, "queue.direct_print", arg)
+        result = self.ai_result(module, queue, "queue.direct_print", pending)
+        self.assertIsNone(self.app.activeModalWidget())
+        self.assertEqual(result["result"][0]["status"], "accepted", result)
+        self.assertEqual(len(lab.nodes[0].requests), 1)
+        second = module.ai_call(queue, "queue.direct_print", arg)
+        self.assertEqual(self.ai_result(module, queue, "queue.direct_print", second)["status"], "failed")
+        self.assertFalse(any(j["remaining"] for j in lab.farm.store.jobs()))
+        self.assertEqual(len(lab.nodes[0].requests), 1)
+
+    def test_ai_dispatch_sends_explicit_ids_without_modal(self):
+        module, queue, lab, plate = self.simulated_queue()
+        tools = {tool["name"]: tool for tool in module.ai_tools(QUEUE)}
+        self.assertNotIn("queue.plan", tools)
+        for key in ("queue.dispatch", "queue.direct_print"):
+            self.assertEqual(tools[key]["mode"], "write")
+            self.assertTrue(tools[key]["external"])
+            self.assertFalse(tools[key].get("ui"))
+        job = lab.farm.enqueue(plate["id"])
+        args = {"job_ids": [job]}
+        for invalid in ({}, {"job_ids": []}, {"job_ids": [job, job]}):
+            self.assertEqual(module.ai_call(queue, "queue.dispatch", invalid)["status"], "failed")
+        self.assertFalse(lab.nodes[0].requests)
+        pending = module.ai_call(queue, "queue.dispatch", args)
+        self.assertEqual(pending["status"], "accepted", pending)
+        self.assertEqual(module.ai_call(queue, "queue.dispatch", args)["status"], "failed")
+        result = self.ai_result(module, queue, "queue.dispatch", pending)
+        self.assertIsNone(self.app.activeModalWidget())
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(len(lab.nodes[0].requests), 1)
+        self.assertEqual(result["result"][0]["status"], "accepted")
+        self.assertNotIn(lab.nodes[0].serial, json.dumps(result))
+        self.assertNotIn(lab.nodes[0].info["host"], json.dumps(result))
+        runs = self.ai_result(module, queue, "queue.runs", module.ai_call(queue, "queue.runs", {
+            "device_id": lab.nodes[0].key, "job_id": job, "offset": 1, "limit": 1,
+        }))
+        self.assertEqual(runs["result"], {"items": [], "total": 1, "limit": 1, "offset": 1})
+
+    def test_ai_backup_and_exports_use_confirmed_local_paths(self):
+        host = self.host(QUEUE)
+        queue = self.launch(host, QUEUE)
+        module = self.packages[QUEUE][0].module()
+        queue.farm.store.log("测试导出", "合成隐藏说明", actor="合成劳务姓名")
+        path = self.work / "已验证操作.csv"
+        payload = {"path": str(path)}
+        result = self.ai_result(module, queue, "queue.export_audit",
+                                module.ai_call(queue, "queue.export_audit", payload))
+        self.assertEqual(result["status"], "completed", result)
+        original = path.read_text(encoding="utf-8-sig")
+        self.assertIn("测试导出", original)
+        self.assertNotIn("合成", original)
+        result = self.ai_result(module, queue, "queue.export_audit",
+                                module.ai_call(queue, "queue.export_audit", payload))
+        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(path.read_text(encoding="utf-8-sig"), original)
+        self.assertFalse(list(self.work.glob(".a1-export-*")))
+
+        saved = self.work / "已验证备份.zip"
+        self.wait_for(queue.can_close)
+        result = self.ai_result(module, queue, "queue.backup",
+                                module.ai_call(queue, "queue.backup", {"path": str(saved)}))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertTrue(saved.is_file())
+        self.assertNotIn(str(saved), json.dumps(result, ensure_ascii=False))
+        self.assertFalse(queue.session.exclusive)
 
 
 if __name__ == "__main__":

@@ -22,75 +22,123 @@ from PySide6.QtWidgets import (
     QStyleOptionButton,
 )
 
+try:
+    from a1risk import motion
+except ImportError:  # Native workspace hosts before 0.14.
+    motion = None
+
+ActionButton = motion.ActionButton if motion else QPushButton
+
+
+def panel_reads(fn):
+    """Use one read handle per pass; a shared farm can come from an older plugin."""
+    from functools import wraps
+
+    @wraps(fn)
+    def read(self, *args, **kwargs):
+        scope = getattr(self.farm.store, "panel_reads", None)
+        if scope is None:
+            return fn(self, *args, **kwargs)
+        with scope():
+            return fn(self, *args, **kwargs)
+    return read
+
+
+# Plugins are individually installable. Keep the workspace readable on older hosts too.
 CSS = """
-QMainWindow#center, QWidget#desk, QDialog {background:#f4f7f8;color:#192d36;}
-QWidget {font-family:'Microsoft YaHei UI','Noto Sans CJK SC';font-size:13px;color:#243847;}
-QLabel {background:transparent;color:#263c46;padding:0;}
-QFrame#sheet,QWidget#sheet {background:#fff;border:1px solid #e1e8ea;border-radius:9px;}
-QLabel#title {color:#142e38;font-size:19px;font-weight:700;}
-QLabel#muted {color:#687d86;font-size:12px;}
-QLabel#warning {color:#a85823;font-size:12px;}
-QLabel#key {color:#00796e;font-weight:600;}
-QLabel#number {color:#183642;font-size:23px;font-weight:700;}
-QLabel#small {font-size:11px;color:#637980;}
-QLabel#brand {color:#102f36;font-size:17px;font-weight:700;}
-QPushButton {background:white;color:#243f49;border:1px solid #d5e0e3;padding:6px 12px;border-radius:6px;font-weight:500;min-height:18px;}
-QPushButton:hover {border-color:#178778;color:#076f63;background:#f1fbf8;}
-QPushButton:pressed {background:#deefed;}
-QPushButton:checked {background:#dff3ef;border-color:#b2e1da;color:#036b5e;}
-QPushButton#primary {background:#087f72;color:white;border-color:#087f72;font-weight:600;}
-QPushButton#primary:hover {background:#046e64;}
-QPushButton#danger {background:#fff7f4;color:#a53c2e;border-color:#f0d0c8;}
-QPushButton#link {background:transparent;color:#08796d;border:0;padding:4px 6px;}
-QPushButton:disabled,QPushButton#primary:disabled,QPushButton#danger:disabled {color:#94a6ad;background:#edf2f4;border-color:#e4ebee;}
-QPushButton#nav {text-align:left;padding:10px 14px;background:transparent;border:0;color:#536871;font-size:14px;}
-QPushButton#nav:checked {background:#e0f2ef;color:#046f63;font-weight:700;}
-QPushButton#nav:hover {background:#ebf6f3;}
-QPushButton::menu-indicator {width:8px;subcontrol-position:right center;right:3px;}
-QLineEdit,QSpinBox,QDoubleSpinBox,QComboBox,QDateEdit,QPlainTextEdit,QTextEdit {background:white;color:#203942;border:1px solid #d5e1e5;border-radius:5px;padding:5px 7px;min-height:19px;selection-background-color:#148a7b;selection-color:white;}
+QMainWindow#center, QWidget#desk, QWidget#orderDesk {background:#111214;}
+QDialog, QMessageBox {background:#191a1e;}
+QWidget {font-family:"Microsoft YaHei UI","Noto Sans CJK SC"; font-size:13px; color:#d8dbe3;
+         selection-background-color:#343f52; selection-color:#e9eef7;}
+QLabel {background:transparent; color:#d8dbe3; padding:0;}
+QFrame#sheet, QWidget#sheet {background:#191a1e; border:1px solid #303238; border-radius:7px;}
+QLabel#title {color:#f3f5f9; font-size:22px; font-weight:700;}
+QLabel#muted {color:#a1a6b1; font-size:12px;}
+QLabel#metricName {color:#bec8d6; font-size:13px; font-weight:500;}
+QLabel#warning {color:#d1ab78; font-size:12px;}
+QLabel#key {color:#aec0dd; font-weight:600;}
+QLabel#number {font-family:"Cascadia Mono","Consolas","Microsoft YaHei UI"; color:#e6e8ed; font-size:22px; font-weight:600;}
+QLabel#small {font-size:11px; color:#a1a6b1;}
+QLabel#brand {color:#e6e8ed; font-size:17px; font-weight:700;}
+QLabel#caption {font-size:14px; font-weight:600; color:#e2e7ef;}
+QLabel#section {font-size:15px; font-weight:700; color:#e6e8ed;}
+QPushButton {background:#22242a; color:#d8dbe3; border:1px solid #363d48; padding:6px 12px;
+             border-radius:5px; font-weight:500; min-height:18px;}
+QPushButton:hover {background:#2b313c; border-color:#515d6e; color:#fff;}
+QPushButton:pressed {background:#303845;}
+QPushButton:checked {background:#2c3443; border-color:#535f73; color:#d4dfed;}
+QPushButton#primary {background:#dfe5ee; color:#171a22; border-color:#dfe5ee; font-weight:600;}
+QPushButton#primary:hover {background:#f1f4f9; border-color:#f1f4f9;}
+QPushButton#primary:pressed {background:#c4cedf;}
+QPushButton#danger {background:#301e21; color:#db918a; border-color:#58393d;}
+QPushButton#danger:hover {background:#48272b; border-color:#b36967;}
+QPushButton#link {background:transparent; color:#bac5d4; border:1px solid transparent; padding:4px 6px;}
+QPushButton#link:hover {background:#252c35; color:#d5deee;}
+QPushButton#soft {background:#222830; color:#d8e1ef; border-color:#3c4553; font-weight:600;}
+QPushButton#soft:hover {background:#2e3743; border-color:#586575;}
+QPushButton:focus, QPushButton#soft:focus, QPushButton#link:focus, QPushButton#danger:focus {border-color:#aec0dd;}
+QPushButton#primary:focus {border-color:#ffffff;}
+QPushButton:disabled, QPushButton#primary:disabled, QPushButton#danger:disabled, QPushButton#soft:disabled,
+QPushButton#link:disabled {color:#808b9b; background:#191d23; border-color:#292f38;}
+QPushButton::menu-indicator {width:8px; subcontrol-position:right center; right:3px;}
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QDateEdit, QPlainTextEdit, QTextEdit {
+    background:#141519; color:#e3e9f2; border:1px solid #353d49; border-radius:5px; padding:5px 7px;
+    min-height:19px; selection-background-color:#354258; selection-color:#edf2f9;}
+QSpinBox, QDoubleSpinBox {padding-right:14px;}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {width:20px;}
 QComboBox {padding-right:22px;}
-QLineEdit:focus,QComboBox:focus,QSpinBox:focus {border-color:#198c79;}
-QComboBox QAbstractItemView,QMenu,QListWidget {background:#fff;color:#233843;border:1px solid #dee6e9;selection-background-color:#dcf3ef;selection-color:#124841;}
+QComboBox::drop-down {border:none; width:24px;}
+QComboBox::down-arrow {image:none; width:0; height:0;}
+QComboBox:hover, QLineEdit:hover {border-color:#5b697a;}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {border-color:#93a9c9;}
+QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled, QDateEdit:disabled, QCheckBox:disabled {color:#808b9b;}
+QComboBox QAbstractItemView, QMenu, QListWidget {background:#202127; color:#e6e8ed; border:1px solid #363d48;
+    selection-background-color:#333f53; selection-color:#e1eaf8;}
 QMenu::item {padding:7px 22px;}
-QMenu::item:selected {background:#e5f4f1;color:#0b695c;}
-QTableWidget {background:white;alternate-background-color:#fafcfc;border:1px solid #dae5e8;border-radius:6px;gridline-color:#edf1f2;selection-color:#124841;selection-background-color:#e0f3ef;outline:0;}
-QTableWidget::item {border:0;border-bottom:1px solid #eef2f4;padding:5px;}
-QTableWidget::item:selected {background:#e2f4f1;color:#125b52;}
-QHeaderView::section {background:#f0f5f6;color:#5c737d;border:0;padding:8px 6px;text-align:left;font-weight:600;font-size:12px;}
-QTableCornerButton::section {background:#f0f5f6;border:0;}
-QCheckBox,QRadioButton {spacing:6px;background:transparent;}
-QCheckBox::indicator {width:14px;height:14px;}
-QCheckBox::indicator:unchecked {background:#fff;border:1px solid #91a8ad;border-radius:3px;}
-QCheckBox::indicator:unchecked:hover {border-color:#087f72;}
-QCheckBox::indicator:checked {background:#087f72;border:1px solid #087f72;border-radius:3px;}
-QCheckBox::indicator:disabled {border:1px solid #d4e1e2;background:#edf1f2;}
+QMenu::item:selected {background:#2b3545; color:#e0e9f7;}
+QTableView {background:#191a1e; alternate-background-color:#1c1f25; border:1px solid #303238;
+    border-radius:6px; gridline-color:#2b313b; selection-color:#e9eef7; selection-background-color:#2b3546; outline:0;}
+QTableView::item {border:0; border-bottom:1px solid #262c35; padding:5px;}
+QTableView::item:hover {background:#232a34;}
+QTableView::item:selected {background:#2b3546; color:#edf2f9;}
+QHeaderView::section {background:#22242a; color:#b0bccd; border:0; padding:8px 6px;
+    text-align:left; font-weight:600; font-size:12px;}
+QTableCornerButton::section {background:#22242a; border:0;}
+QCheckBox, QRadioButton {spacing:6px; background:transparent; padding:2px;}
+QCheckBox::indicator {width:14px; height:14px;}
+QCheckBox::indicator:unchecked {background:#11141a; border:1px solid #647082; border-radius:3px;}
+QCheckBox::indicator:unchecked:hover {border-color:#aec0dd;}
+QCheckBox::indicator:checked {background:#aec0dd; border:1px solid #aec0dd; border-radius:3px;}
+QCheckBox::indicator:disabled {border:1px solid #3d4653; background:#232932;}
 QTabWidget::pane {border:0;}
-QTabBar::tab {padding:9px 17px;color:#617781;border-bottom:2px solid transparent;}
-QTabBar::tab:selected {color:#087f72;border-color:#087f72;font-weight:700;}
-QProgressBar {background:#e7edef;color:#253840;border:0;border-radius:4px;text-align:center;}
-QProgressBar::chunk {background:#55b7a4;border-radius:4px;}
-QScrollArea {border:0;background:transparent;}
-QToolTip {background:#17363e;color:white;padding:5px;border:0;}
-QGroupBox {border:1px solid #dae5e8;border-radius:7px;margin-top:10px;padding-top:9px;font-weight:600;}
-QGroupBox::title {subcontrol-origin: margin;left:10px;padding:0 6px;}
+QTabBar::tab {padding:9px 17px; color:#a1a6b1; border-bottom:2px solid transparent;}
+QTabBar::tab:selected {color:#aec0dd; border-color:#aec0dd; font-weight:700;}
+QProgressBar {background:#2c333e; color:#f5f8fc; border:0; border-radius:3px; text-align:center;}
+QProgressBar::chunk {background:#47576f; border-radius:3px;}
+QScrollArea {border:0; background:transparent;}
+QScrollBar:vertical {background:transparent; width:10px; margin:0;}
+QScrollBar:horizontal {background:transparent; height:10px; margin:0;}
+QScrollBar::handle {background:#414b5a; margin:1px; min-height:26px; min-width:26px; border-radius:4px;}
+QScrollBar::handle:hover {background:#65748a;}
+QScrollBar::add-page, QScrollBar::sub-page, QScrollBar::sub-line, QScrollBar::add-line {background:transparent; height:0; width:0;}
+QToolTip {background:#282a31; color:#e6e8ed; padding:5px; border:1px solid #444e5c;}
+QGroupBox {border:1px solid #303742; border-radius:6px; margin-top:10px; padding-top:9px; font-weight:600;}
+QGroupBox::title {subcontrol-origin:margin; left:10px; padding:0 6px;}
 """
 
 
 def palette(widget):
-    pal = QPalette()
+    pal = widget.palette()
     for role, color in (
-        (QPalette.Window, "#f4f7f8"),
-        (QPalette.Base, "white"),
-        (QPalette.Button, "white"),
-        (QPalette.Text, "#243847"),
-        (QPalette.WindowText, "#243847"),
-        (QPalette.ButtonText, "#243847"),
-        (QPalette.Highlight, "#087f72"),
-        (QPalette.HighlightedText, "white"),
-        (QPalette.AlternateBase, "#fafcfc"),
-        (QPalette.PlaceholderText, "#788990"),
+        (QPalette.Window, "#111214"), (QPalette.Base, "#141519"), (QPalette.Button, "#22242a"),
+        (QPalette.Text, "#e6e8ed"), (QPalette.WindowText, "#e6e8ed"), (QPalette.ButtonText, "#e6e8ed"),
+        (QPalette.Highlight, "#333f53"), (QPalette.HighlightedText, "#edf2f9"),
+        (QPalette.AlternateBase, "#1c1f25"), (QPalette.PlaceholderText, "#929eb0"),
+        (QPalette.Link, "#aec0dd"), (QPalette.Accent, "#aec0dd"),
     ):
         pal.setColor(role, QColor(color))
+    for role in (QPalette.ButtonText, QPalette.Text, QPalette.WindowText):
+        pal.setColor(QPalette.Disabled, role, QColor("#808b9b"))
     widget.setPalette(pal)
 
 
@@ -125,7 +173,7 @@ def label(parent, text, style="", stretch=0, wrap=False):
 
 
 def button(parent, name, fn=None, style="", *, tip=""):
-    w = QPushButton(name)
+    w = ActionButton(name)
     w.setAutoDefault(False)
     w.setObjectName(style)
     w.setCursor(Qt.PointingHandCursor)
@@ -153,7 +201,7 @@ class CheckBox(QCheckBox):
             painter.scale(rect.width() / 16, rect.height() / 16)
             painter.setPen(
                 QPen(
-                    QColor("#ffffff" if self.isEnabled() else "#567575"),
+                    QColor("#171a22" if self.isEnabled() else "#92a0b1"),
                     2,
                     Qt.SolidLine,
                     Qt.RoundCap,
@@ -180,7 +228,7 @@ class Select(QComboBox):
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(
                 QPen(
-                    QColor("#58788b" if self.isEnabled() else "#a2b4bc"),
+                    QColor("#a9b6c7" if self.isEnabled() else "#737f90"),
                     1.5,
                     Qt.SolidLine,
                     Qt.RoundCap,
@@ -235,6 +283,8 @@ def table(parent, columns, *, stretch=0, multi=True, height=40):
     w.setHorizontalHeaderLabels([t[0] for t in columns])
     w.setEditTriggers(QAbstractItemView.NoEditTriggers)
     w.setSelectionBehavior(QAbstractItemView.SelectRows)
+    w.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+    w.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
     w.setSelectionMode(QAbstractItemView.ExtendedSelection if multi else QAbstractItemView.SingleSelection)
     w.setShowGrid(False)
     w.setAlternatingRowColors(True)
@@ -378,42 +428,7 @@ class Runner(QObject):
                 break
 
 
-# Align with the native host without depending on its global stylesheet.
-CSS += """
-QMainWindow#center, QWidget#desk, QWidget#orderDesk {background:transparent;}
-QFrame#sheet {border-color:#dce6eb;border-radius:12px;}
-QLabel#title {font-size:22px;color:#102e3b;font-weight:700;}
-QLabel#muted {color:#627c8c;}
-QLabel#caption {font-size:14px;font-weight:600;color:#183643;}
-QLabel#section {font-size:16px;font-weight:700;color:#142f40;}
-QLabel#number {font-weight:700;font-size:23px;color:#112f3d;}
-QPushButton {padding:6px 12px;border-radius:7px;}
-QPushButton#primary {background:#067a69;border-color:#067a69;}
-QPushButton#primary:hover {background:#056455;}
-QPushButton#link:hover {background:#e1f3ee;color:#005e50;}
-QPushButton#soft {background:#e6f4f1;color:#026e60;border-color:#cee7e2;font-weight:600;}
-QPushButton#soft:hover {background:#d5eee7;border-color:#9ed6cc;}
-QPushButton#primary:disabled,QPushButton#soft:disabled {color:#8ea4ad;background:#edf2f4;border-color:#e2ebee;}
-QHeaderView::section {padding:9px 5px;color:#60788a;background:#f3f7fa;}
-QTableWidget {border-radius:9px;background:white;alternate-background-color:#fff;border-color:#dee7ed;}
-QTableWidget::item {border-bottom:1px solid #edf2f5;}
-QTableWidget::item:hover {background:#f4f9fa;}
-QTableWidget::item:selected {background:#e7f5f1;}
-QLineEdit,QComboBox,QSpinBox,QPlainTextEdit {border-radius:7px;}
-QComboBox::drop-down {border:none;width:24px;}
-QComboBox::down-arrow {image:none;width:0;height:0;}
-QComboBox:hover {border-color:#89baaf;}
-QTableView {background:#ffffff;border:1px solid #dae5ea;border-radius:9px;alternate-background-color:#fafcfd;selection-background-color:#e0f3ef;}
-QTableView::item {padding:5px;border:0;border-bottom:1px solid #edf2f5;}
-QScrollBar:vertical {background:transparent;width:9px;margin:0;}
-QScrollBar:horizontal {background:transparent;height:9px;margin:0;}
-QScrollBar::handle {background:#c8d6dd;min-height:26px;min-width:26px;border-radius:4px;}
-QScrollBar::handle:hover {background:#99b2bd;}
-QScrollBar::add-page,QScrollBar::sub-page,QScrollBar::sub-line,QScrollBar::add-line {background:transparent;height:0;width:0;}
-"""
-
-
-def symbol(name, color="#087a6a", size=22, *, tile=False):
+def symbol(name, color="#aec0dd", size=22, *, tile=False):
     """Use the host's high-DPI glyphs. Standalone widget tests may omit the desktop host."""
     from PySide6.QtGui import QPixmap
 
@@ -426,7 +441,7 @@ def symbol(name, color="#087a6a", size=22, *, tile=False):
     return glyph(name, color, size, tile)
 
 
-def decorate(btn, name, color="#087a6a"):
+def decorate(btn, name, color="#aec0dd"):
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QIcon
 

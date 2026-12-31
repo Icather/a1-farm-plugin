@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
+    QLayout,
     QLineEdit,
     QScrollArea,
     QSizePolicy,
@@ -34,6 +35,8 @@ from .order_widgets import (
     update_target,
 )
 from .widgets import (
+    motion,
+    panel_reads,
     CSS,
     Runner,
     box,
@@ -114,7 +117,7 @@ def add_switch(parent, text, tip, default=True):
 
 def separator(parent):
     rule = QFrame()
-    rule.setStyleSheet("background:#e6eef1;")
+    rule.setStyleSheet("background:#32353d;")
     rule.setFixedHeight(1)
     parent.addWidget(rule)
 
@@ -142,13 +145,13 @@ class OrderPanel(QWidget):
         self.setStyleSheet(
             CSS
             + """
-            QFrame#drop {background:#f7fbfc;border:1px dashed #abc9ce;border-radius:11px;}
-            QFrame#drop[over="true"] {background:#e6f8f1;border:2px dashed #158778;}
-            QFrame#receipt {background:#e3f4ee;border-radius:9px;border:1px solid #bddfd4;}
+            QFrame#drop {background:#12151a;border:1px dashed #455266;border-radius:6px;}
+            QFrame#drop[over="true"] {background:#282f3c;border:2px dashed #aec0dd;}
+            QFrame#receipt {background:#282f3c;border-radius:5px;border:1px solid #424d63;}
             QPushButton#primary {padding:8px 13px;}
-            QFrame#summary {background:#f1f8f6;border-radius:9px;}
-            QFrame#recent {border-bottom:1px solid #e6eef1;}
-            QLabel#money {font-size:16px;font-weight:700;color:#0e4340;}
+            QFrame#summary {background:#20262e;border-radius:5px;}
+            QFrame#recent {border-bottom:1px solid #32353d;}
+            QLabel#money {font-size:16px;font-weight:700;color:#aec0dd;}
         """
         )
         root = box(self, gap=12)
@@ -200,7 +203,7 @@ class OrderPanel(QWidget):
         empty.addSpacing(6)
         select = line(empty)
         select.addStretch()
-        decorate(button(select, "选择切片文件", self.pick_files, "primary"), "plus", "#ffffff")
+        decorate(button(select, "选择切片文件", self.pick_files, "primary"), "plus", "#171a22")
         select.addStretch()
         empty.addStretch()
         self.recent = QWidget()
@@ -225,14 +228,21 @@ class OrderPanel(QWidget):
         label(title, "订单设置", "section", 1)
         self.advanced = button(title, "更多选项", self.more, "link")
         self.advanced.setCheckable(True)
-        self.name = line_edit(form, "订单名称", "订单名称，默认取第一盘名称", 180)
+        group = line(form)
+        self.project = combo(group, [("", "未分项目")], stretch=1)
+        self.project.setAccessibleName("订单所属项目")
+        self.project.setSizeAdjustPolicy(self.project.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.project.setMinimumWidth(90)
+        self.project.setMaximumWidth(165)
+        self.project.currentIndexChanged.connect(self.defer_save)
+        self.name = line_edit(group, "订单名称", "订单名称（选填）", 180)
         user = line(form)
         self.owner = line_edit(user, "申请人", "申请人，默认本机", 64)
         self.due = line_edit(user, "交付日期", "交期（选填）", 10)
         self.due.setToolTip("可选，格式 YYYY-MM-DD")
         self.note = line_edit(form, "备注", "备注、装配要求或取件位置（选填）", 1000)
         separator(form)
-        label(form, "目标设备", "caption")
+        label(form, "分配范围", "caption")
         self.target = combo(form, [])
         self.target.setSizeAdjustPolicy(self.target.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.target.setAccessibleName("订单默认目标设备")
@@ -244,9 +254,15 @@ class OrderPanel(QWidget):
         )
         self.extra = QWidget()
         form.addWidget(self.extra)
-        extras = box(self.extra, gap=7)
+        # Only the viewport shrinks. The controls keep their natural row spacing.
+        clip = box(self.extra, gap=0)
+        clip.setSizeConstraint(QLayout.SetNoConstraint)
+        self.extra_body = QWidget()
+        self.extra_body.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        clip.addWidget(self.extra_body, 0, Qt.AlignTop)
+        extras = box(self.extra_body, gap=7)
         self.lapse = add_switch(extras, "延时摄影", "需要设备与当前切片支持", False)
-        self.hold = add_switch(extras, "暂缓派单", "提交后需要在队列内核准此单，再执行预检", False)
+        self.hold = add_switch(extras, "暂缓派单", "提交后需要在队列内恢复排队，才能派单", False)
         mode = line(extras)
         label(mode, "料源")
         self.source = combo(
@@ -267,9 +283,9 @@ class OrderPanel(QWidget):
         self.time = label(r, "", "money", 1)
         self.mass = label(r, "", "money", 1)
         self.time.setToolTip("所有份数的单机打印时间之和，不是并行完成时间。")
-        self.submit_btn = decorate(button(form, "提交到队列", self.submit, "primary"), "send", "#ffffff")
+        self.submit_btn = decorate(button(form, "提交到队列", self.submit, "primary"), "send", "#171a22")
         self.submit_btn.setMinimumHeight(40)
-        self.footnote = label(form, "提交后等待队列预检和确认", "muted")
+        self.footnote = label(form, "只加入队列，派单时开打", "muted")
         self.footnote.setAlignment(Qt.AlignCenter)
         for s in (self.flow, self.level, self.lapse, self.hold):
             s.toggled.connect(self.recalculate)
@@ -297,7 +313,11 @@ class OrderPanel(QWidget):
     def more(self):
         expanded = self.advanced.isChecked()
         self.advanced.setText("收起选项" if expanded else "更多选项")
-        self.extra.setVisible(expanded)
+        if motion:
+            self.extra_body.setMinimumHeight(self.extra_body.sizeHint().height())
+            motion.disclose(self.extra, expanded)
+        else:
+            self.extra.setVisible(expanded)
         self.note.setVisible(expanded or self.height() >= 555 or bool(self.note.text()))
         self.updateGeometry()
 
@@ -309,16 +329,32 @@ class OrderPanel(QWidget):
             self.feedback("当前操作尚未完成，请稍后重试。", error=True)
             return
         self.sync()
-        if action == "prediction" and payload:
+        if action == "project" and payload:
+            if self.cart and self.project.currentData() != payload["id"]:
+                self.feedback("已保留草稿原项目。需要更换时，在订单设置中选择项目。")
+            else:
+                choose(self.project, payload["id"])
+        elif action == "prediction" and payload:
             self.import_files([Path(payload["path"])], preferred=payload.get("plate"))
         elif action == "reorder" and payload:
             self.repeat([self.farm.store.get(payload["job"])], payload.get("copies"))
 
+    @panel_reads
     def sync(self):
         if self.closed or self.session.exclusive:
             return
         self.queue_btn.setVisible(self.queue_available())
         self.jump.setVisible(self.showing_receipt and self.queue_available())
+        entries = [("", "未分项目")] + [(p["id"], p["name"]) for p in self.farm.store.projects()]
+        previous = self.project.currentData()
+        if previous and previous not in dict(entries) and self.cart:
+            entries.append((previous, "项目已移除，请重选"))
+        self.project.blockSignals(True)
+        self.project.clear()
+        for key, name in entries:
+            self.project.addItem(name, key)
+        choose(self.project, previous)
+        self.project.blockSignals(False)
         self.devices = self.farm.devices()
         self.plates = self.farm.library.list_plates()
         entries = target_choices(self.devices)
@@ -329,19 +365,26 @@ class OrderPanel(QWidget):
         self.recalculate()
 
     def render_recent(self):
+        freq = {}
+        if self.plates:
+            for j in self.farm.store.jobs(history=True):
+                freq[j["plate"]] = freq.get(j["plate"], 0) + j["copies"]
+        plates = sorted(self.plates, key=lambda p: (not p["pinned"], -freq.get(p["id"], 0)))[:3]
+        # Keep the same controls when only the workspace changed. Library ids
+        # identify the file and plate; a rename or changed description refreshes it.
+        signature = tuple((p["id"], p["name"], description(p)) for p in plates)
+        if signature == getattr(self, "_recent_signature", None):
+            return
+        self._recent_signature = signature
         while self.recents.count():
             item = self.recents.takeAt(0)
             if child := item.widget():
                 child.hide()
                 child.deleteLater()
-        if not self.plates:
+        if not plates:
             self.recent.hide()
             return
         label(self.recents, "常用切片", "caption")
-        freq = {}
-        for j in self.farm.store.jobs(history=True):
-            freq[j["plate"]] = freq.get(j["plate"], 0) + j["copies"]
-        plates = sorted(self.plates, key=lambda p: (not p["pinned"], -freq.get(p["id"], 0)))[:3]
         for p in plates:
             container = QFrame()
             container.setObjectName("recent")
@@ -449,6 +492,12 @@ class OrderPanel(QWidget):
         except (ValueError, OSError) as exc:
             self.feedback("未能加入切片。" + safe_text(exc), error=True)
             return 0
+        return self.add_plates(
+            additions, counts=counts, targets_by_id=targets_by_id, focus=ids[0] if ids else None
+        )
+
+    def add_plates(self, additions, *, counts=None, targets_by_id=None, focus=None):
+        additions = [(p, preview) for p, preview in additions if p["id"] not in self.cart]
         if additions:
             self.receipt.hide()
         for p, preview in additions:
@@ -463,7 +512,9 @@ class OrderPanel(QWidget):
             choose(row.target, requested)
             self.lines.insertWidget(self.lines.count() - 1, row)
         self.recalculate()
-        if ids and (row := self.cart.get(ids[0])):
+        if focus is None and additions:
+            focus = additions[0][0]["id"]
+        if row := self.cart.get(focus):
             QTimer.singleShot(0, row, lambda current=row: self.scroller.ensureWidgetVisible(current))
         return len(additions)
 
@@ -480,6 +531,7 @@ class OrderPanel(QWidget):
             row.hide()
             row.deleteLater()
         self.cart.clear()
+        choose(self.project, "")
         for editor in (self.name, self.due, self.note, self.owner):
             editor.clear()
         self.level.setChecked(True)
@@ -534,6 +586,8 @@ class OrderPanel(QWidget):
             return
         self.reset()
         self.add_ids(list(counts), counts=counts)
+        projects = {j["project_id"] for j in jobs}
+        choose(self.project, projects.pop() if len(projects) == 1 else "")
         self.name.setText(jobs[0]["order_name"] or jobs[0]["name"])
         self.owner.setText(jobs[0]["owner"])
         self.note.setText(jobs[0]["note"])
@@ -582,7 +636,7 @@ class OrderPanel(QWidget):
         self.submit_btn.setText("提交到队列" if not self.hold.isChecked() else "提交并暂缓")
         self.target.setToolTip(self.target.currentText())
         if not self.runner.active:
-            self.state.setText("多盘可分别设置份数和设备" if filled else "从本机文件或切片库选盘")
+            self.state.setText("每盘按总份数分配" if filled else "从本机文件或切片库选盘")
         candidates = set()
         for row in rows:
             row.update_cost()
@@ -601,7 +655,7 @@ class OrderPanel(QWidget):
             row.subtitle.setToolTip(
                 description(row.plate)
                 + "\n"
-                + ("目前匹配 · " + "、".join(ready) if ready else "当前没有通过设备预检的打印机，仍可排队")
+                + ("目前匹配 · " + "、".join(ready) if ready else "暂时没有匹配的打印机，仍可排队")
             )
         if not self.devices:
             self.availability.setText("暂无设备，可先下单，稍后在队列添加。")
@@ -620,12 +674,13 @@ class OrderPanel(QWidget):
         return dict(
             owner=self.owner.text().strip() or "本机",
             order_name=name,
+            project_id=self.project.currentData() or "",
             note=self.note.text().strip(),
             due=self.due.text().strip(),
             hold=self.hold.isChecked(),
         )
 
-    def submit(self):
+    def submit(self, *, on_done=None, on_error=None):
         if not self.cart or self.runner.active or self.session.exclusive:
             return
         fields = self.fields()
@@ -642,11 +697,18 @@ class OrderPanel(QWidget):
             self.reset()
             self.save_draft()
             state = "已暂缓" if fields["hold"] else "已入队"
-            suffix = "，等待预检" if self.queue_available() else "，启用「队列管理」后可派发"
+            suffix = "，等待派单" if self.queue_available() else "，启用「队列管理」后可派发"
             self.feedback(f"{len(keys)} 盘、{count} 份{state}" + suffix, jump=True)
             self.session.changed(self)
+            if on_done:
+                on_done(keys)
 
-        self.runner.start("submit", lambda: submit_order(self.farm, items, fields), done, self.failed)
+        def failed(error):
+            self.failed(error)
+            if on_error:
+                on_error(error)
+
+        return self.runner.start("submit", lambda: submit_order(self.farm, items, fields), done, failed)
 
     def working(self, busy, text=""):
         for control in (self.sidebar, self.sheet, self.history, self.queue_btn):
@@ -662,9 +724,9 @@ class OrderPanel(QWidget):
     def feedback(self, text, *, error=False, jump=False):
         self.message.setText(text if len(text) <= 124 else text[:123] + "…")
         self.message.setToolTip(text)
-        self.message.setStyleSheet("color:#9c452d;" if error else "color:#066e5f;")
+        self.message.setStyleSheet("color:#ffbd8a;" if error else "color:#aec0dd;")
         self.receipt.setStyleSheet(
-            "QFrame#receipt{background:#fff4e7;border:1px solid #f0d8b9;}" if error else ""
+            "QFrame#receipt{background:#3a281e;border:1px solid #6a4d30;}" if error else ""
         )
         self.showing_receipt = jump
         self.jump.setVisible(jump and self.queue_available())
@@ -708,6 +770,10 @@ class OrderPanel(QWidget):
             if data["version"] != 1:
                 raise ValueError
             saved = data["fields"]
+            pid = saved.get("project_id", "")
+            if pid and self.project.findData(pid) < 0:
+                self.project.addItem("项目已移除，请重选", pid)
+            choose(self.project, pid)
             opts = options(data["settings"])
             counts = {pid: n for pid, n, _ in data["cart"]}
             scopes = {pid: k for pid, _, k in data["cart"]}

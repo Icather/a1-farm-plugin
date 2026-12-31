@@ -21,6 +21,7 @@ except ModuleNotFoundError as error:
 
 _COMMON = {
     "__init__",
+    "ai_common",
     "session",
     "devices",
     "engine",
@@ -34,26 +35,29 @@ _COMMON = {
 _MODULES = {
     "a1_print_queue": _COMMON
     | {
+        "ai_queue",
+        "dispatch_info",
         "backup",
         "dashboard",
         "jobs_ui",
         "library_ui",
         "maintenance",
         "network_ui",
+        "project_board",
         "queue_summary",
         "report_ui",
         "share",
         "share_ui",
         "window",
     },
-    "a1_print_orders": _COMMON | {"orders_ui", "order_widgets"},
+    "a1_print_orders": _COMMON | {"ai_orders", "orders_ui", "order_widgets"},
 }
 _MANIFESTS = {
     "queue": {
         "api": 2,
         "id": "a1_print_queue",
         "name": "队列管理",
-        "version": "2.0.0",
+        "version": "2.6.1",
         "description": "按设备状态和耗材匹配任务，集中查看进度、清盘提醒与打印记录。",
         "ui": {"icon": "layers", "order": 10},
     },
@@ -61,7 +65,7 @@ _MANIFESTS = {
         "api": 2,
         "id": "a1_print_orders",
         "name": "打印下单",
-        "version": "2.0.0",
+        "version": "2.6.1",
         "description": "从切片库或预测结果选盘，设置份数、目标设备和打印前校准。",
         "ui": {"icon": "send", "order": 20, "prediction": "用这盘下单", "formats": [".3mf"]},
     },
@@ -79,7 +83,7 @@ class PackageTests(unittest.TestCase):
         farm = root / "farm"
         farm.mkdir(parents=True)
         for name in set.union(*_MODULES.values()):
-            text = 'VERSION = "2.0.0"\n' if name == "__init__" else f"MODULE = {name!r}\n"
+            text = 'VERSION = "2.6.1"\n' if name == "__init__" else f"MODULE = {name!r}\n"
             (farm / f"{name}.py").write_text(text, encoding="utf-8")
         manifests = root / "manifests"
         manifests.mkdir()
@@ -95,7 +99,7 @@ class PackageTests(unittest.TestCase):
         for key, (path, checksum) in packages.items():
             with self.subTest(plugin=key):
                 manifest = _BY_ID[key]
-                self.assertEqual(path, output / f"{manifest['name']}_v2.0.0.a1plugin")
+                self.assertEqual(path, output / f"{manifest['name']}_v2.6.1.a1plugin")
                 self.assertEqual(checksum, hashlib.sha256(path.read_bytes()).hexdigest())
                 sidecar = path.with_suffix(".sha256")
                 self.assertEqual(sidecar.read_text(encoding="utf-8"), f"{checksum}  {path.name}\n")
@@ -146,7 +150,7 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "未列入 unreviewed"):
                 build_plugin.build(output)
             unlisted.unlink()
-            (source / "farm" / "__init__.py").write_text('VERSION = "2.0.1"\n', encoding="utf-8")
+            (source / "farm" / "__init__.py").write_text('VERSION = "99.0.0"\n', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "版本与源码不一致"):
                 build_plugin.build(output)
         self.assertFalse(output.exists())

@@ -5,9 +5,10 @@ import ssl
 import sys
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from farm import lan
 
@@ -412,6 +413,92 @@ class MqttTests(unittest.TestCase):
         self.assertEqual((body["curr_temp"], body["tar_temp"]), (210, 240))
 
 
+class StoreTransferTests(unittest.TestCase):
+    def setUp(self):
+        self.storage = lan._Storage(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), timeout=12)
+        self.data_socket = MagicMock()
+        self.data_socket.__enter__.return_value = self.data_socket
+        self.storage.voidcmd = Mock()
+        self.storage.transfercmd = Mock(return_value=self.data_socket)
+        self.storage.getline = Mock(return_value="226 Transfer complete")
+        self.progress = Mock()
+
+    def store(self):
+        return self.storage.storbinary(
+            "STOR stage.part", BytesIO(b"abcdef"), blocksize=2, callback=self.progress
+        )
+
+    def assert_sent_once(self):
+        self.storage.voidcmd.assert_called_once_with("TYPE I")
+        self.storage.transfercmd.assert_called_once_with("STOR stage.part", None)
+        chunks = [call(b"ab"), call(b"cd"), call(b"ef")]
+        self.assertEqual(self.data_socket.sendall.call_args_list, chunks)
+        self.assertEqual(self.progress.call_args_list, chunks)
+
+    def test_close_timeout_requires_completion_after_data_socket_closes(self):
+        self.data_socket.unwrap.side_effect = TimeoutError("waiting for peer close")
+
+        def completed():
+            self.data_socket.__exit__.assert_called_once_with(None, None, None)
+            return "226 Transfer complete"
+
+        self.storage.getline.side_effect = completed
+        self.assertEqual(self.store(), "226 Transfer complete")
+        self.data_socket.settimeout.assert_called_once_with(1.0)
+        self.data_socket.unwrap.assert_called_once_with()
+        self.storage.getline.assert_called_once_with()
+        self.assert_sent_once()
+
+    def test_graceful_close_uses_lower_timeout_and_accepts_250_completion(self):
+        self.storage.timeout = 0.5
+        self.storage.getline.return_value = "250 Requested file action okay"
+        self.assertEqual(self.store(), "250 Requested file action okay")
+        self.data_socket.settimeout.assert_called_once_with(0.5)
+        self.data_socket.unwrap.return_value.close.assert_called_once_with()
+        self.assert_sent_once()
+
+    def test_send_timeout_propagates_without_repeating_the_transfer(self):
+        self.data_socket.sendall.side_effect = (None, TimeoutError("sending data"))
+        with self.assertRaisesRegex(TimeoutError, "sending data"):
+            self.store()
+        self.storage.transfercmd.assert_called_once_with("STOR stage.part", None)
+        self.assertEqual(self.data_socket.sendall.call_args_list, [call(b"ab"), call(b"cd")])
+        self.progress.assert_called_once_with(b"ab")
+        self.data_socket.unwrap.assert_not_called()
+        self.storage.getline.assert_not_called()
+
+    def test_other_tls_shutdown_error_is_not_treated_as_a_close_timeout(self):
+        self.data_socket.unwrap.side_effect = ssl.SSLError("TLS shutdown failed")
+        with self.assertRaises(ssl.SSLError):
+            self.store()
+        self.storage.getline.assert_not_called()
+        self.assert_sent_once()
+
+    def test_close_timeout_does_not_accept_unrelated_success_reply(self):
+        self.data_socket.unwrap.side_effect = TimeoutError("waiting for peer close")
+        self.storage.getline.return_value = "200 Command okay"
+        with self.assertRaisesRegex(ftplib.error_reply, "200"):
+            self.store()
+        self.storage.getline.assert_called_once_with()
+        self.assert_sent_once()
+
+    def test_close_timeout_does_not_accept_a_rejected_transfer(self):
+        self.data_socket.unwrap.side_effect = TimeoutError("waiting for peer close")
+        self.storage.getline.return_value = "426 Connection closed; transfer aborted"
+        with self.assertRaisesRegex(ftplib.error_temp, "426"):
+            self.store()
+        self.storage.getline.assert_called_once_with()
+        self.assert_sent_once()
+
+    def test_close_timeout_does_not_accept_a_missing_completion_reply(self):
+        self.data_socket.unwrap.side_effect = TimeoutError("waiting for peer close")
+        self.storage.getline.side_effect = TimeoutError("waiting for completion reply")
+        with self.assertRaisesRegex(TimeoutError, "waiting for completion reply"):
+            self.store()
+        self.storage.getline.assert_called_once_with()
+        self.assert_sent_once()
+
+
 class FakeStorage:
     verify = lan._Storage.verify
 
@@ -493,6 +580,28 @@ class FtpsTests(unittest.TestCase):
             target().upload(self.path, "part.3mf")
         self.assertEqual(self.files, {})
         self.assertEqual([item[0] for item in self.events], ["store", "read", "delete"])
+
+    def test_truncated_final_readback_blocks_success_without_reupload(self):
+        store = FakeStorage(self.files, self.events)
+        rename = store.rename
+        progress = Mock()
+
+        def promote_then_truncate(source, destination):
+            rename(source, destination)
+            self.files[destination] = self.files[destination][:-1]
+
+        with (
+            patch.object(lan, "_Storage", return_value=store) as factory,
+            patch.object(store, "rename", side_effect=promote_then_truncate),
+            self.assertRaisesRegex(lan.LanError, "SHA-256"),
+        ):
+            target().upload(self.path, "part.3mf", progress)
+        factory.assert_called_once()
+        stage = self.events[0][1]
+        self.assertEqual(self.events, [
+            ("store", stage), ("read", stage), ("rename", stage, "part.3mf"), ("read", "part.3mf")
+        ])
+        self.assertNotIn(call(len(self.contents), len(self.contents)), progress.call_args_list)
 
     def test_interrupted_upload_can_restart_and_does_not_leak_credentials(self):
         stores = (

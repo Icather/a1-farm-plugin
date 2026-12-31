@@ -219,12 +219,15 @@ def _reply_result(report: dict) -> dict | None:
     raw = report.get("result")
     normalized = raw.lower() if isinstance(raw, str) else None
     code = report.get("err_code")
-    if normalized in {"fail", "failed", "error", "rejected", "denied"}:
-        return _result("rejected", "打印机回复拒绝执行。请核对设备状态和局域网控制授权。")
     if isinstance(code, str) and re.fullmatch(r"-?[0-9]{1,12}", code):
         code = int(code)
     if type(code) is int and code != 0:
-        return _result("rejected", "打印机返回命令错误。请核对设备状态和局域网控制授权。")
+        reply = _result("rejected", "打印机返回命令错误。请核对设备状态和局域网控制授权。")
+        if abs(code) <= 0xffffffff:
+            reply["error_code"] = code
+        return reply
+    if normalized in {"fail", "failed", "error", "rejected", "denied"}:
+        return _result("rejected", "打印机回复拒绝执行。请核对设备状态和局域网控制授权。")
     if normalized == "success":
         return _result("accepted", "打印机已确认接收指令")
     return None
@@ -317,6 +320,26 @@ class _Storage(ftplib.FTP_TLS):
             wrapped.close()
             raise LanAuthorizationError("FTPS 数据连接未复用已校验的控制会话")
         return wrapped, size
+
+    def storbinary(self, cmd, fp, blocksize=8192, callback=None, rest=None):
+        """A1 may wait for TCP close before acknowledging the TLS data shutdown."""
+        self.voidcmd("TYPE I")
+        with self.transfercmd(cmd, rest) as conn:
+            while block := fp.read(blocksize):
+                conn.sendall(block)
+                if callback is not None:
+                    callback(block)
+            # Only the reciprocal close notification can be delayed. Never retry
+            # writes. Require the FTP completion reply and both full readbacks.
+            conn.settimeout(min(1.0, self.timeout))
+            try:
+                conn.unwrap().close()
+            except TimeoutError:
+                pass
+        reply = self.voidresp()
+        if reply[:3] not in ("226", "250"):
+            raise ftplib.error_reply(reply[:3])
+        return reply
 
     def contains(self, name: str) -> bool:
         lines: list[str] = []

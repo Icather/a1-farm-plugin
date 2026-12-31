@@ -14,13 +14,13 @@ from PySide6.QtWidgets import (
 )
 from . import ORDERS
 from .dashboard import Dashboard
-from .jobs_ui import Schedule, QueuePage, Preflight, conflicts
+from .jobs_ui import Schedule, QueuePage
 from .library_ui import LibraryPage
 from .maintenance import Maintenance, Alerts, voice
 from .network_ui import NetworkPage
 from .report_ui import ReportPage
 from .share_ui import ShareDialog
-from .widgets import CSS, Runner, box, button, label, line, notice, palette, safe_text, select_rows, stamp
+from .widgets import motion, panel_reads, CSS, Runner, box, button, label, line, notice, palette, safe_text, stamp
 
 
 def mark():
@@ -29,9 +29,9 @@ def mark():
     painter = QPainter(icon)
     painter.setRenderHint(QPainter.Antialiasing)
     painter.setPen(Qt.NoPen)
-    painter.setBrush(QColor("#087f72"))
+    painter.setBrush(QColor("#aec0dd"))
     painter.drawRoundedRect(1, 1, 70, 70, 17, 17)
-    pen = QPen(QColor("white"), 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    pen = QPen(QColor("#171a22"), 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
     painter.setPen(pen)
     for y in (20, 34, 48):
         painter.drawLine(15, y, 36, y + 9)
@@ -84,11 +84,11 @@ class Window(QMainWindow):
         self.rail = QFrame()
         self.rail.setObjectName("queueTabs")
         self.rail.setStyleSheet("""
-            QFrame#queueTabs {background:transparent;border-bottom:1px solid #d9e3e8;}
-            QPushButton#sub {border:none;border-bottom:3px solid transparent;color:#526779;
-                padding:7px 13px 10px 13px;background:transparent;border-radius:0;font-size:14px;}
-            QPushButton#sub:checked {border-bottom-color:#047b6b;color:#076f60;font-weight:700;}
-            QPushButton#sub:hover {background:#e7f1f0;color:#076f60;}
+            QFrame#queueTabs {background:transparent;border-bottom:1px solid #303238;}
+            QPushButton#sub {border:none;border-bottom:2px solid transparent;color:#adb8c7;
+                padding:6px 12px 10px 12px;background:transparent;border-radius:0;font-size:14px;}
+            QPushButton#sub:checked {border-bottom-color:transparent;color:#e5eaf4;font-weight:600;}
+            QPushButton#sub:hover, QPushButton#sub:focus {background:#21262e;color:#e4e9f4;}
         """)
         tabs = box(self.rail, horizontal=True, gap=2)
         self.nav = [None] * 6
@@ -108,6 +108,11 @@ class Window(QMainWindow):
         self.connection.setContentsMargins(4, 0, 8, 5)
         content.addWidget(self.rail)
         self.stack = PageStack()
+        if motion:
+            self._slide = motion.PageTransition(self.stack, (2, 0, 1, 3, 4, 5))
+            self._marker = motion.Marker(self.rail)
+            for tab in self.nav:
+                self._marker.track(tab)
         content.addWidget(self.stack, 1)
         footer = line(content)
         self.status = label(footer, "已读取本机档案，尚未连接设备", "muted", 1)
@@ -138,16 +143,15 @@ class Window(QMainWindow):
         self.page(2 if session else 0)
 
     def on_activate(self, action, payload):
-        self.sync()
         if self.locked:
             return
-        if action == "jobs":
-            self.page(2)
-            self.queue.focus_jobs(payload or [])
-        elif action == "devices":
-            self.page(0)
-        elif action == "library":
-            self.page(1)
+        pages = {"jobs": 2, "devices": 0, "library": 1, "report": 3, "network": 4, "settings": 5}
+        if action in pages:
+            self.page(pages[action])
+            if action == "jobs" and payload:
+                self.queue.focus_jobs(payload)
+        else:
+            self.sync()
 
     def on_deactivate(self):
         self.dashboard.snaps.setChecked(False)
@@ -164,7 +168,11 @@ class Window(QMainWindow):
             if job:
                 self.context.navigate(ORDERS, "reorder", {"job": job["id"], "copies": copies})
             else:
-                self.context.navigate(ORDERS)
+                project = self.queue.project.currentData()
+                if project and project != "*":
+                    self.context.navigate(ORDERS, "project", {"id": project})
+                else:
+                    self.context.navigate(ORDERS)
         elif job:
             self.schedule(job["plate"])
         else:
@@ -175,6 +183,8 @@ class Window(QMainWindow):
             return
         if index != 0:
             self.dashboard.snaps.setChecked(False)
+        if motion and hasattr(self._slide, "prepare"):
+            self._slide.prepare(index)
         self.stack.setCurrentIndex(index)
         self.stack.updateGeometry()
         for i, w in enumerate(self.nav):
@@ -230,9 +240,9 @@ class Window(QMainWindow):
     def shared_running(self):
         return self.sharing is not None and self.sharing.is_running()
 
-    def run(self, key, message, action, done=None):
+    def run(self, key, message, action, done=None, on_error=None):
         if self.locked or self.closing:
-            return
+            return False
 
         def ok(data):
             if self.closing:
@@ -246,14 +256,19 @@ class Window(QMainWindow):
             if not self.closing:
                 self.status.setText("操作未完成")
                 self.refresh_view()
-                notice(self, "未完成操作", safe_text(exc))
+                if on_error:
+                    on_error(exc)
+                else:
+                    notice(self, "未完成操作", safe_text(exc))
 
         if self.runner.start(key, action, ok, fail):
             self.status.setText(message)
+            return True
         else:
             self.status.setText("相同操作正在处理，请稍候。")
+            return False
 
-    def exclusive(self, message, fn, done):
+    def exclusive(self, message, fn, done, on_error=None):
         if (
             self.locked
             or self.runner.active
@@ -261,8 +276,11 @@ class Window(QMainWindow):
             or self.shared_running()
             or (self.session and self.session.other_busy(self))
         ):
-            notice(self, "数据目录忙", "请先结束其他操作。")
-            return
+            if on_error:
+                on_error(ValueError("数据目录忙"))
+            else:
+                notice(self, "数据目录忙", "请先结束其他操作。")
+            return False
         self.dashboard.live.setChecked(False)
         self.dashboard.snaps.setChecked(False)
         self.locked = True
@@ -294,9 +312,12 @@ class Window(QMainWindow):
         def fail(exc):
             reset()
             self.status.setText("操作未完成")
-            notice(self, "文件操作未完成", safe_text(exc))
+            if on_error:
+                on_error(exc)
+            else:
+                notice(self, "文件操作未完成", safe_text(exc))
 
-        self.runner.start("exclusive", fn, success, fail)
+        return self.runner.start("exclusive", fn, success, fail)
 
     def periodic(self):
         if self.closing or self.locked:
@@ -320,24 +341,27 @@ class Window(QMainWindow):
         if self.farm.report_pending:
             self.status.setText("派单记录已保留，统计流水写入待恢复。请检查磁盘后刷新。")
 
+    @panel_reads
     def refresh_view(self):
         if self.locked or self.closing:
             return
         index = self.stack.currentIndex()
         devices = self.farm.devices()
-        self.dashboard.reload(devices)
-        if index == 2:
-            self.queue.reload()
+        if index == 0:
+            self.dashboard.reload(devices)
+        elif index == 2:
+            remaining = self.queue.reload(current_devices=devices)
         elif index == 3:
             self.report.reload(devices)
         elif index == 4:
             self.network.reload(devices)
         elif index == 5:
             self.settings.reload()
-        remaining = sum(j["remaining"] for j in self.farm.store.jobs())
-        if self.context:
-            self.context.badge(remaining)
-        else:
+        if index != 2:
+            remaining = sum(j["remaining"] for j in self.farm.store.jobs())
+            if self.context:
+                self.context.badge(remaining)
+        if not self.context:
             self.nav[2].setText(f"任务队列  {remaining}" if remaining else "任务队列")
 
     def monitor_changed(self, live):
@@ -358,7 +382,8 @@ class Window(QMainWindow):
             or any(s in self.runner.active for s in ("refresh", "dispatch", "clear", "command", "exclusive"))
         ):
             return
-        keys = [d["id"] for d in self.dashboard.chosen()] if manual else []
+        # Queue refresh checks the entire pool. The device dashboard retains explicit selection.
+        keys = [d["id"] for d in self.dashboard.chosen()] if manual and self.stack.currentIndex() == 0 else []
         if not keys:
             keys = [d["id"] for d in self.farm.devices()]
         if not keys:
@@ -399,9 +424,8 @@ class Window(QMainWindow):
                 plate_id,
                 direct,
                 job,
-                selected_ids=None
-                if job
-                else [d["id"] for d in self.dashboard.chosen()][: 1 if direct else None],
+                # A prior dashboard selection is only relevant to a one-off direct print.
+                selected_ids=[d["id"] for d in self.dashboard.chosen()][:1] if direct and not job else None,
             )
             accepted = dlg.exec()
             dlg.deleteLater()
@@ -414,46 +438,49 @@ class Window(QMainWindow):
                 )
                 self.refresh_view()
                 return
-            key = self.farm.enqueue(plate_id, dlg.copies.value(), targets, team, dlg.config())
             if direct:
-                self.preflight([key], direct=key)
+                self.dispatch_jobs([], direct=(plate_id, targets[0], dlg.config()))
             else:
+                project = dlg.project.currentData() if dlg.project is not None else ""
+                key = self.farm.enqueue(plate_id, dlg.copies.value(), targets, team, dlg.config(),
+                                        project_id=project)
                 self.page(2)
-                select_rows(self.queue.grid, [key])
+                self.queue.focus_jobs([key])
                 self.status.setText("已加入本地队列，尚未发往设备。")
         except Exception as e:
             notice(self, "未完成任务设置", safe_text(e))
 
-    def preflight(self, keys, direct=None):
-        approved = False
-        try:
-            if "dispatch" in self.runner.active or self.locked:
-                notice(self, "派单正在处理", "请等当前批次完成核对。")
-                return
-            offers = self.farm.plan(jobs=keys)
-            reasons = conflicts(self.farm, keys, offers)
-            if not offers and not reasons:
-                self.status.setText("暂时没有可派发的排队任务。")
-                return
-            dlg = Preflight(self, offers, reasons)
-            ok = dlg.exec() and dlg.reviewed.isChecked() and bool(offers)
-            dlg.deleteLater()
-            if not ok:
-                return
-            approved = True
-            self.run(
-                "dispatch",
-                "正在验证、传输并接收设备回执…",
-                lambda: self.farm.dispatch_batch(offers, confirmed=True),
-                self.outcomes,
-            )
-        except Exception as e:
-            notice(self, "预检未完成", safe_text(e))
-        finally:
-            if direct and not approved:
-                self.farm.store.edit(direct, state="cancelled")
-                self.refresh_view()
-                self.status.setText("已取消直接打印，未保留待打次数。")
+    def dispatch_jobs(self, keys, direct=None):
+        farm = self.farm
+        if self.run(
+            "dispatch",
+            "正在分配设备、传输并接收回执…",
+            lambda: farm.print_once(*direct) if direct else farm.dispatch_jobs(keys),
+            self.dispatch_result,
+            lambda error: self.status.setText("派单未完成 · " + safe_text(error)),
+        ):
+            self.queue.batch.setEnabled(False)
+            self.queue.send.setEnabled(False)
+
+    def dispatch_result(self, results):
+        if not results:
+            self.status.setText("本次未发送 · 暂无可用设备，请查看任务的待打原因。")
+            self.status.setToolTip("")
+            return
+        accepted = sum(r["status"] == "accepted" for r in results)
+        unknown = sum(r["status"] == "unknown" for r in results)
+        rejected = len(results) - accepted - unknown
+        summary = f"设备已接单 {accepted} 台"
+        if rejected:
+            summary += f"  ·  未接受 {rejected} 台"
+        if unknown:
+            summary += f"  ·  {unknown} 台回执不明，请核对现场，勿重发"
+        self.status.setText(summary)
+        labels = {"accepted": "已接受", "rejected": "未接受", "unknown": "待核对"}
+        self.status.setToolTip("\n".join(
+            f"{r['name']} · {labels.get(r['status'], '待核对')}  {r.get('message', '')}"
+            for r in results
+        ))
 
     def outcomes(self, results):
         status = {"accepted": "设备已接受", "unknown": "待核对，勿重发", "rejected": "未接受"}

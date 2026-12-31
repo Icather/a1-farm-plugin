@@ -32,6 +32,47 @@ class StoreOrderTests(unittest.TestCase):
         self.file = package(self.workspace, numbers=(2, 15))
         self.first, self.second = self.library.import_file(self.file)
 
+    def test_assign_project_and_reorder_without_touching_other_slots(self):
+        s = self.store
+        red = s.save_project("红")
+        blue = s.save_project("蓝")
+        a, b = s.add_many([dict(plate=self.first, copies=3), dict(plate=self.second, copies=1)], project_id=red)
+        c = s.add(self.first, 4, (), "", {}, project_id=blue)
+        s.move(c, 1)
+        s.move(b, 0, project_id=red)
+        s.save_project("改名", red)
+        self.assertEqual([(j["id"], j["project"]) for j in s.jobs()], [(b,"改名"), (c,"蓝"), (a,"改名")])
+        with self.assertRaises(ValueError):
+            s.remove_project(red)
+        s.assign_project(b, blue, whole_order=True)
+        s.remove_project(red)
+        self.assertEqual([j["project_id"] for j in s.jobs()], [blue]*3)
+        s.assign_project(a, "")
+        self.assertEqual(s.get(a)["project"], "")
+        self.assertEqual(s.get(b)["project"], "蓝")
+        self.assertEqual(sum(j["remaining"] for j in s.jobs()), 8)
+
+    def test_invalid_project_does_not_create_an_order(self):
+        with self.assertRaises(ValueError):
+            self.store.add_many([dict(plate=self.first, copies=2)], project_id="gone")
+        with self.store.db(False) as db:
+            self.assertEqual(db.execute("select count(*) from orders").fetchone()[0], 0)
+        self.assertEqual(self.store.jobs(), [])
+        for name in ("未分项目", "全部项目", "", "a"*49):
+            with self.assertRaises(ValueError):
+                self.store.save_project(name)
+
+    def test_v2_order_database_upgrades_without_losing_jobs(self):
+        old = self.store.add(self.first, 1, (), "", {})
+        with self.store.db() as db:
+            db.execute("DROP TABLE job_projects")
+            db.execute("DROP TABLE projects")
+        archive = self.workspace / "旧订单.zip"
+        backup(self.root, archive)
+        self.assertEqual(Store(self.root).get(old)["project_id"], "")
+        restore(self.root, archive)
+        self.assertEqual(self.store.get(old)["project_id"], "")
+
     def test_batch_preserves_input_order_and_independent_job_fields(self):
         legacy = self.store.add(self.first, 1, (), "", {}, name="单项")
         ids = self.store.add_many(
@@ -231,6 +272,7 @@ class StoreOrderTests(unittest.TestCase):
             owner="申请人乙",
             order_name="板件",
             note="包装分开",
+            project_id=self.store.save_project("项目备份"),
             due="2027-12-29",
         )
         expected = self.store.jobs()
@@ -247,6 +289,7 @@ class StoreOrderTests(unittest.TestCase):
         self.assertEqual([job["id"] for job in restored], ids)
         for old, new in zip(expected, restored):
             self.assertEqual(new["state"], "held")
+            self.assertEqual(new["project"], "项目备份")
             self.assertEqual(new["owner"], old["owner"])
             self.assertEqual(
                 {field: new[field] for field in _ORDER_FIELDS}, {field: old[field] for field in _ORDER_FIELDS}

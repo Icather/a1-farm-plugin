@@ -2,7 +2,7 @@
   "api": 2,
   "id": "a1_print_orders",
   "name": "打印下单",
-  "version": "2.0.0",
+  "version": "2.6.1",
   "description": "从切片库或预测结果选盘，设置份数、目标设备和打印前校准。",
   "ui": {
     "icon": "send",

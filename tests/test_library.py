@@ -51,6 +51,29 @@ class LibraryTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.lib = Library(self.root / "库存")
 
+    def test_read_session_is_thread_local_and_closes_after_error(self):
+        # Both libraries need the same bytes. Rebuilding the ZIP across a
+        # timestamp boundary changes its plate ID and aborts the session early.
+        source = self.package()
+        plate = self.lib.import_file(source)[0]
+        key = plate["id"]
+        other = Library(self.root / "另一库存")
+        self.assertEqual(other.import_file(source)[0]["id"], key)
+        with patch.object(self.lib, "_connect", wraps=self.lib._connect) as connect:
+            with self.assertRaisesRegex(LibraryError, "找不到指定的切片盘"):
+                with self.lib.read_session():
+                    self.assertEqual(self.lib.get(key), plate)
+                    with self.lib.read_session():
+                        self.assertEqual(self.lib.get(key), plate)
+                    self.assertNotEqual(other.get(key)["path"], plate["path"])
+                    connect.assert_called_once()
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        self.assertEqual(pool.submit(self.lib.get, key).result(), plate)
+                    self.assertEqual(connect.call_count, 2)
+                    self.lib.get("missing")
+            self.assertEqual(self.lib.get(key), plate)
+            self.assertEqual(connect.call_count, 3)
+
     def package(
         self, plate_numbers=(1,), *, source_name="试件", metadata=True, file_updates=None, extra=None
     ):

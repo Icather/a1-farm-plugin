@@ -1,6 +1,8 @@
-"""Read-only queue summaries built from the same preflight plan as dispatch."""
+"""Read-only queue summaries built from the current device allocation."""
 
 from collections import Counter, defaultdict
+from contextlib import nullcontext
+import sys
 
 from .library import LibraryError
 from .matching import ACTIVE, END, match, number
@@ -104,7 +106,7 @@ def _waiting(plate, candidates, settings, assigned, heat_left, link_left):
         return "本批预热名额已满，待名额释放"
     if all(link_left.get(device.get("link", "wifi"), 0) <= 0 for device in free):
         return "本批传输名额已满，待传输结束"
-    return "等待下一批预检"
+    return "等待下一批派单"
 
 
 def _remaining(plate, field, copies):
@@ -118,7 +120,7 @@ def _remaining(plate, field, copies):
 
 
 def summarize(farm, jobs, devices):
-    """Summarize Store.jobs(history=True) using one full-batch preflight plan."""
+    """Summarize Store.jobs(history=True) using one full-batch allocation."""
     jobs = list(jobs)
     devices = {device["id"]: device for device in devices}
     if not jobs:
@@ -127,20 +129,27 @@ def summarize(farm, jobs, devices):
     for device in devices.values():
         groups[device["group"]].append(device)
 
+    plate_ids = dict.fromkeys(job["plate"] for job in jobs if job["remaining"])
+    library = farm.library if plate_ids else None
+    # The shared farm can still belong to an older plugin instance.
+    read_session = getattr(library, "read_session", None)
+    # Each installed package loads its own copy of LibraryError.
+    owner_module = sys.modules.get(type(library).__module__)
+    shared_error = getattr(owner_module, "LibraryError", LibraryError)
+    library_errors = (LibraryError, shared_error)
     plates = {}
-    for job in jobs:
-        plate_id = job["plate"]
-        if job["remaining"] and plate_id not in plates:
+    with read_session() if callable(read_session) else nullcontext():
+        for plate_id in plate_ids:
             try:
-                plates[plate_id] = farm.library.get(plate_id)
-            except LibraryError:
+                plates[plate_id] = library.get(plate_id)
+            except library_errors:
                 plates[plate_id] = None
-    eligible = {
-        job["id"]
-        for job in jobs
-        if job["state"] == "queued" and job["remaining"] and plates.get(job["plate"]) is not None
-    }
-    offers = farm.plan(keys=devices, jobs=eligible) if devices and eligible else []
+        eligible = {
+            job["id"]
+            for job in jobs
+            if job["state"] == "queued" and job["remaining"] and plates.get(job["plate"]) is not None
+        }
+        offers = farm.plan(keys=devices, jobs=eligible) if devices and eligible else []
     assigned = {offer["device"] for offer in offers}
     allocation = defaultdict(list)
     allocations_by_id = defaultdict(list)
@@ -176,9 +185,9 @@ def summarize(farm, jobs, devices):
         elif plate is None:
             state, reason = "attention", "切片不在文件库，请重新导入"
         elif job["state"] == "held":
-            state, reason = "held", "核准申请或恢复排队后再预检"
+            state, reason = "held", "核准申请或恢复排队后再派单"
         elif ready_devices:
-            state, reason = "ready", f"本批可预检 {len(ready_devices)} 盘"
+            state, reason = "ready", f"本批可派发 {len(ready_devices)} 盘"
         elif not devices:
             state, reason = "queued", "先添加打印机"
         else:

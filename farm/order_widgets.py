@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QFrame,
+    QGridLayout,
     QLabel,
     QLineEdit,
     QSizePolicy,
@@ -65,7 +66,7 @@ def estimate(lines):
 
 def target_choices(devices):
     return (
-        [("", "自动匹配可用设备")]
+        [("", f"全部设备（{len(devices)} 台）· 自动匹配")]
         + [("g:" + g, "分组 · " + g) for g in sorted({d["group"] for d in devices if d["group"]})]
         + [("d:" + d["id"], d["name"]) for d in devices]
     )
@@ -100,7 +101,7 @@ class Art(QWidget):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#e9f3f4"))
+            p.setBrush(QColor("#0e1014"))
             p.drawRoundedRect(QRectF(14, 77, 131, 8), 4, 4)
 
             def poly(fill, points):
@@ -109,9 +110,9 @@ class Art(QWidget):
                 p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
 
             for offset, base, edge in [
-                (13, "#b7dcd6", "#79b7b1"),
-                (5, "#d1eae4", "#91c8c0"),
-                (-3, "#e0f3ed", "#5daca4"),
+                (13, "#253141", "#3b485b"),
+                (5, "#364155", "#536377"),
+                (-3, "#303c49", "#6c809a"),
             ]:
                 poly(
                     edge,
@@ -125,17 +126,17 @@ class Art(QWidget):
                     ],
                 )
                 poly(base, [(27, 46 + offset), (80, 23 + offset), (133, 46 + offset), (80, 70 + offset)])
-            p.setPen(QPen(QColor("#b4ddd6"), 0.85))
+            p.setPen(QPen(QColor("#546679"), 0.85))
             for i in range(1, 8):
                 dx, dy = i * 6.625, i * 2.95
                 p.drawLine(QPointF(27 + dx, 43 - dy), QPointF(80 + dx, 67 - dy))
                 p.drawLine(QPointF(27 + dx, 43 + dy), QPointF(80 + dx, 20 + dy))
             for x, y, w, h in [(78, 29, 23, 24), (103, 44, 12, 12), (58, 46, 10, 9)]:
                 q = w * 0.47
-                poly("#0c8a79", [(x - w, y), (x, y + q), (x, y + q + h), (x - w, y + h)])
-                poly("#04695f", [(x + w, y), (x, y + q), (x, y + q + h), (x + w, y + h)])
-                poly("#5ec1ad", [(x - w, y), (x, y - q), (x + w, y), (x, y + q)])
-            p.setPen(QPen(QColor("#51a999"), 2, Qt.SolidLine, Qt.RoundCap))
+                poly("#7488a5", [(x - w, y), (x, y + q), (x, y + q + h), (x - w, y + h)])
+                poly("#506384", [(x + w, y), (x, y + q), (x, y + q + h), (x + w, y + h)])
+                poly("#aec0dd", [(x - w, y), (x, y - q), (x + w, y), (x, y + q)])
+            p.setPen(QPen(QColor("#aec0dd"), 2, Qt.SolidLine, Qt.RoundCap))
             for x, y, r in [(34, 25, 4), (119, 19, 3), (143, 63, 2)]:
                 p.drawLine(x - r, y, x + r, y)
                 p.drawLine(x, y - r, x, y + r)
@@ -165,13 +166,13 @@ class Thumb(QLabel):
         super().__init__()
         self.setFixedSize(size, size)
         self.setAlignment(Qt.AlignCenter)
-        self.setStyleSheet("background:#eff5f7;border-radius:10px;")
+        self.setStyleSheet("background:#11151b;border-radius:5px;")
         pix = QPixmap()
         if preview and pix.loadFromData(preview):
             pix = pix.scaled((size - 8) * 2, (size - 8) * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             pix.setDevicePixelRatio(2)
         else:
-            pix = symbol("box", "#6c83a1", size // 2)
+            pix = symbol("box", "#9aabbd", size // 2)
         self.setPixmap(pix)
 
 
@@ -182,13 +183,13 @@ class Stepper(QWidget):
         super().__init__()
         row = box(self, horizontal=True, gap=0)
         self.setStyleSheet("""
-        QPushButton {border:1px solid #dae4e9;background:#f6f9fa;color:#294752;padding:0;
+        QPushButton {border:1px solid #39434f;background:#232a33;color:#d4dfee;padding:0;
             min-height:30px;font-size:17px;font-weight:500;}
-        QPushButton:hover {background:#ddf2ec;color:#007969;}
-        QPushButton:disabled {color:#adbcc3;}
+        QPushButton:hover {background:#2d3441;color:#aec0dd;}
+        QPushButton:disabled {color:#768392;}
         QPushButton#minus {border-radius:0;border-top-left-radius:7px;border-bottom-left-radius:7px;}
         QPushButton#plus {border-radius:0;border-top-right-radius:7px;border-bottom-right-radius:7px;}
-        QSpinBox {padding:0 2px;min-height:30px;border:1px solid #dae4e9;border-radius:0;
+        QSpinBox {padding:0 2px;min-height:30px;border:1px solid #39434f;border-radius:0;
             border-left:none;border-right:none;font-size:14px;font-weight:600;}
         """)
         self.minus = button(row, "−", lambda: self.adjust(-1), "minus")
@@ -223,26 +224,30 @@ class PlateLine(QFrame):
         super().__init__()
         self.plate = plate
         self.setObjectName("cartItem")
-        self.setStyleSheet("QFrame#cartItem{border-bottom:1px solid #e8eff2;background:white;}")
+        self.setStyleSheet("QFrame#cartItem{border-bottom:1px solid #2c333e;background:#191a1e;}")
         outer = box(self, gap=7)
         outer.setContentsMargins(0, 12, 0, 12)
-        r = line(outer, 10)
-        r.addWidget(Thumb(preview))
-        left = box(gap=3)
-        r.addLayout(left, 1)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(3)
+        outer.addLayout(grid)
+        grid.addWidget(Thumb(preview), 0, 0, 3, 1)
+        grid.setColumnStretch(1, 1)
         self.title = Elided(plate["name"])
-        left.addWidget(self.title)
         self.subtitle = Elided(description(plate), "muted")
-        left.addWidget(self.subtitle)
         self.cost = Elided("", "muted")
-        left.addWidget(self.cost)
         self.step = Stepper(plate["name"], count)
-        r.addWidget(self.step)
-        self.remove = button(r, "×", lambda: panel.remove(plate["id"]), "link", tip="从本单移除")
+        actions = box(horizontal=True, gap=8)
+        actions.addWidget(self.step)
+        grid.addWidget(self.title, 0, 1)
+        grid.addLayout(actions, 0, 2)
+        grid.addWidget(self.subtitle, 1, 1, 1, 2)
+        grid.addWidget(self.cost, 2, 1, 1, 2)
+        self.remove = button(actions, "×", lambda: panel.remove(plate["id"]), "link", tip="从本单移除")
         self.remove.setAccessibleName("移除" + plate["name"])
         self.remove.setFixedWidth(24)
         self.remove.setStyleSheet(
-            "QPushButton{font-size:18px;color:#79909d;padding:0;}QPushButton:hover{color:#ad4136;background:#fff2ef;}"
+            "QPushButton{font-size:18px;color:#a6b2c3;padding:0;}QPushButton:hover{color:#db918a;background:#47252a;}"
         )
         bottom = line(outer, 5)
         for f in plate.get("filaments", [])[:6]:
@@ -251,7 +256,7 @@ class PlateLine(QFrame):
             swatch = label(bottom, "")
             swatch.setFixedSize(14, 14)
             color = QColor("#" + f["color"])
-            swatch.setStyleSheet(f"background:{color.name()};border:1px solid #b9cacf;border-radius:7px;")
+            swatch.setStyleSheet(f"background:{color.name()};border:1px solid #728194;border-radius:7px;")
             swatch.setToolTip(f"{f['type']}  {color.name()}")
         self.predict = button(bottom, "预测风险", lambda: panel.predict(plate["id"]), "link")
         bottom.addStretch()
@@ -370,9 +375,9 @@ class Catalog(QDialog):
         for i, p in enumerate(self.shown):
             key = p["id"]
             text = "已在单内" if key in self.in_cart else "已选" if key in self.picks else "＋ 选择"
-            item = cell(self.grid, i, 5, text, color="#09816e" if key in self.picks else "#637e8b")
+            item = cell(self.grid, i, 5, text, color="#aec0dd" if key in self.picks else "#a1a6b1")
             for col in range(6):
-                self.grid.item(i, col).setBackground(QColor("#e7f6f1" if key in self.picks else "#ffffff"))
+                self.grid.item(i, col).setBackground(QColor("#2e3747" if key in self.picks else "#191a1e"))
             item.setTextAlignment(Qt.AlignCenter)
         self.tip.setText(
             f"{len(self.shown)} 盘可见   ·   已选 {len(self.picks)} 盘"
@@ -441,6 +446,9 @@ class OrderBook(QDialog):
         for key, group in self.groups.items():
             first = group[0]
             caption = first["order_name"] or first["name"]
+            projects = list(dict.fromkeys(j["project"] or "未分项目" for j in group))
+            if projects != ["未分项目"]:
+                caption = "、".join(projects) + " · " + caption
             if (
                 q
                 and q

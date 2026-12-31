@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QLineEdit,
     QPlainTextEdit,
+    QScrollArea,
     QTabWidget,
     QWidget,
 )
@@ -90,7 +91,7 @@ class Maintenance(QWidget):
         b = box(self, gap=12)
         bar = line(b)
         label(bar, "调度与维护", "title")
-        label(bar, f"打印农场   v{VERSION}   ·   插件接口 v1", "muted", 1)
+        label(bar, f"打印农场   v{VERSION}   ·   插件接口 v2", "muted", 1)
         button(bar, "局域网共享", win.show_shared, "primary")
         self.tabs = QTabWidget()
         b.addWidget(self.tabs, 1)
@@ -106,7 +107,22 @@ class Maintenance(QWidget):
             fn(box(page, margin=12, gap=11))
         self.tabs.currentChanged.connect(self.reload)
 
-    def settings(self, b):
+    @staticmethod
+    def scrollable(layout):
+        # Keep the action row accessible when the viewport is shorter than the form.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        content = QWidget()
+        body = box(content, gap=11)
+        scroll.setWidget(content)
+        content.setAutoFillBackground(False)
+        layout.addWidget(scroll, 1)
+        return body
+
+    def settings(self, outer):
+        b = self.scrollable(outer)
         self.inputs = {}
         current = self.farm.store.settings()
         panel = card(b, margin=17, gap=12)
@@ -142,7 +158,7 @@ class Maintenance(QWidget):
         self.sound = check(alerts, "使用 Windows 语音播报暂停、异常和待取件设备", current["sound"])
         self.background = check(alerts, "窗口不在前台时也播报", current["speak_background"])
         label(alerts, "持续刷新期间检测状态变化。同一批变化合并播报，间隔至少 5 分钟。", "muted", wrap=True)
-        tail = line(b)
+        tail = line(outer)
         button(tail, "试播", lambda: self.win.run("sound", "正在试播…", lambda: voice(1, 1)))
         tail.addStretch()
         button(tail, "保存设置", self.apply, "primary")
@@ -242,7 +258,8 @@ class Maintenance(QWidget):
         except OSError:
             notice(self, "导出未完成", "请检查目标目录。")
 
-    def files(self, b):
+    def files(self, outer):
+        b = self.scrollable(outer)
         panel = card(b, margin=17, gap=12)
         label(panel, "本机备份", "key")
         label(
@@ -337,7 +354,7 @@ class Maintenance(QWidget):
             "3   从文件库导入含打印刀路的 .3mf，也可以取用主程序炸单预测里选中的切片。"
             "选择盘号，核对用料和同刀路历史。可分别开启热床调平、流量动态校准和延时摄影。"
             "流量动态校准是 K 值校准，不会修改耗材的流量比例。\n\n"
-            "4   直接打印一次或加入队列。预检分配当前可用的设备，点选各行可看对应设备的刀路历史。核对清单后才请求实际开打。"
+            "4   直接打印一次或加入队列。点击派单即向可用设备发送任务并请求开打。只想看设备分配时，可查看任务队列的可派状态。"
             "本批完成后先取件、确认清盘，再开始下一批。取消队列保留已经开打的任务。"
             "接单未知时请核对实机和派单标识，不要重发。\n\n"
             "5   设备概览的持续刷新在本窗口内运行。关闭插件会停止查看与共享，已经开打的任务不会被停止。"

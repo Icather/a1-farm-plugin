@@ -254,6 +254,15 @@ class Probe:
         assert self.ext.active == QUEUE and self.ext.opened[QUEUE] is self.queue
         assert self.host.pages.currentWidget() is self.ext.containers[QUEUE]
         assert self.queue.stack.currentIndex() == 2 and self.queue.queue.current()["id"] == job["id"]
+        page = self.queue.queue
+        assert page.board_mode and page.board.isVisible() and not page.grid.isVisible()
+        assert page.board.selected_key == job["id"]
+        assert page.board.lanes[""].listing.count() == 1
+        for n in range(12):
+            self.farm.store.save_project(f"项目 {n}")
+        page.reload()
+        assert len(page.board.lanes) == 13 and page.board.horizontalScrollBar().maximum() > 0
+        assert page.current()["id"] == job["id"]
         self.wait_until("workspace idle", lambda: self.queue.can_close() and self.orders.can_close(),
                         self.finish)
 

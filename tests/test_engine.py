@@ -23,7 +23,7 @@ class EngineTests(unittest.TestCase):
         return self.farm.enqueue(self.pid, count, **kw)
 
     def go(self):
-        return self.farm.dispatch(self.farm.plan(keys=[self.k])[0], confirmed=True)
+        return self.farm.dispatch(self.farm.plan(keys=[self.k])[0])
 
     def test_explicit_firmware_inventory_is_session_only_and_read_only(self):
         self.d.firmware = lambda: "01.02.03.04"
@@ -48,8 +48,8 @@ class EngineTests(unittest.TestCase):
         self.farm.clear(self.k, confirmed=True)
         plan = self.farm.plan()
         self.assertEqual(len(plan), 1)
-        with self.assertRaises(Blocked):
-            self.farm.dispatch(plan[0])
+        self.assertFalse(self.d.requests)
+        self.assertFalse(self.store.active())
         self.lab.clock.wait(60)
         self.assertFalse(self.farm.plan())
         self.farm.refresh(self.k)
@@ -58,6 +58,26 @@ class EngineTests(unittest.TestCase):
         self.farm.refresh(self.k)
         self.assertFalse(self.farm.plan())
         self.assertFalse(self.d.uploads)
+        self.assertFalse(self.d.requests)
+
+    def test_explicit_dispatch_scoped_by_job_and_no_replay(self):
+        first, other = self.add(1), self.add(2)
+        self.assertEqual(self.farm.dispatch_jobs([first]), [])
+        self.assertEqual(self.store.get(first)["remaining"], 1)
+        self.lab.ready()
+        self.assertEqual(self.farm.dispatch_jobs([]), [])
+        self.assertFalse(self.store.active())
+        results = self.farm.dispatch_jobs([first, first])
+        self.assertEqual([row["status"] for row in results], ["accepted"])
+        self.assertEqual(self.farm.dispatch_jobs([first]), [])
+        self.assertEqual(self.store.get(other)["remaining"], 2)
+        self.assertEqual(sum(len(device.requests) for device in self.lab.nodes), 1)
+
+    def test_direct_print_without_available_machine_does_not_queue_for_later(self):
+        self.assertEqual(self.farm.print_once(self.pid, self.k), [])
+        self.assertFalse(self.store.jobs())
+        self.lab.ready()
+        self.assertFalse(self.farm.plan())
         self.assertFalse(self.d.requests)
 
     def test_calibrations_are_independent_real_plate_is_preserved(self):
@@ -95,7 +115,7 @@ class EngineTests(unittest.TestCase):
         offer = self.farm.plan(keys=[self.k])[0]
         self.farm.authorize([self.k], False)
         with self.assertRaises(Blocked):
-            self.farm.dispatch(offer, confirmed=True)
+            self.farm.dispatch(offer)
         self.assertFalse(self.d.requests)
 
     def test_changed_plate_or_printer_blocks_after_upload(self):
@@ -145,7 +165,7 @@ class EngineTests(unittest.TestCase):
 
         def attempt(_):
             try:
-                return self.farm.dispatch(offer, confirmed=True)["status"]
+                return self.farm.dispatch(offer)["status"]
             except ValueError:
                 return "blocked"
 
@@ -195,8 +215,8 @@ class EngineTests(unittest.TestCase):
         self.store.configure(wifi=2)
         offers = self.farm.plan()
         with self.assertRaises(Blocked):
-            self.farm.dispatch_batch([offers[0]] * 2, confirmed=True)
-        results = self.farm.dispatch_batch(offers, confirmed=True)
+            self.farm.dispatch_batch([offers[0]] * 2)
+        results = self.farm.dispatch_batch(offers)
         self.assertEqual([r["status"] for r in results], ["accepted", "accepted"])
         self.assertGreaterEqual(abs(self.d.requests[0][0] - self.d2.requests[0][0]), 9)
 

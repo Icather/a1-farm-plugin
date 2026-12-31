@@ -9,10 +9,12 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QAbstractAnimation, QDate, QEasingCurve, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from farm.report_ui import ReportPage
+from farm import report_ui
+from farm.report_ui import ReportPage, _TrendChart
 from farm.reports import Reports
 
 
@@ -38,6 +40,27 @@ class ReportPageTests(unittest.TestCase):
         self.addCleanup(page.close)
         self.addCleanup(self.app.processEvents)
         return page
+
+    def chart(self, *, reduced=False):
+        self.addCleanup(self.app.setProperty, "a1ReduceMotion", self.app.property("a1ReduceMotion"))
+        self.app.setProperty("a1ReduceMotion", reduced)
+        chart = _TrendChart()
+        chart.resize(540, 240)
+        self.addCleanup(chart.deleteLater)
+        self.addCleanup(chart.close)
+        return chart
+
+    def chart_result(self):
+        return {
+            "observed_seconds": 7200,
+            "period": "24h",
+            "start": self.now - 7200,
+            "end": self.now,
+            "points": [
+                {"time": self.now - 7200, "coverage": 100.0, "utilization": None},
+                {"time": self.now - 3600, "coverage": 90.0, "utilization": 50.0},
+            ],
+        }
 
     def jobs(self):
         self.reports.record(
@@ -103,6 +126,100 @@ class ReportPageTests(unittest.TestCase):
                 self.assertEqual(page.height(), height)
                 self.assertFalse(page._chart.grab().isNull())
                 self.assertGreaterEqual(page._chart.height(), 215)
+
+    def test_trend_reveal_follows_host_and_cancels_on_filter_or_hide(self):
+        motion = Mock()
+        motion.animate.side_effect = lambda owner, key, start, end, update, ms, **kw: update(start)
+        with patch.multiple(report_ui, _animate=motion.animate, _cancel_animation=motion.cancel):
+            chart = self.chart()
+            result = self.chart_result()
+            chart.set_result(result, ("24h", None))
+            motion.animate.assert_not_called()
+            chart.show()
+            owner, key, start, end, update, duration = motion.animate.call_args.args
+            self.assertEqual((owner, start, end, duration), (chart, 0.0, 1.0, 360))
+            self.assertEqual(motion.animate.call_args.kwargs["curve"], QEasingCurve.Type.OutCubic)
+            self.assertIsNone(chart._local_reveal)
+            update(0.35)
+            chart.set_result(result, ("24h", None))
+            self.assertEqual(motion.animate.call_count, 1)
+            self.assertEqual(chart._reveal_progress, 0.35)
+
+            motion.reset_mock()
+            chart.set_result(result, ("24h", "北区"))
+            self.assertEqual([entry[0] for entry in motion.method_calls], ["cancel", "animate"])
+            motion.cancel.assert_called_once_with(chart, key)
+            self.assertEqual(motion.animate.call_args.args[-1], 230)
+            self.assertEqual(chart._reveal_progress, 0.0)
+
+            motion.reset_mock()
+            chart.hide()
+            motion.cancel.assert_called_once_with(chart, key)
+            self.assertEqual(chart._reveal_progress, 1.0)
+            chart.show()
+            motion.animate.assert_not_called()
+            chart.hide()
+
+    def test_trend_uses_local_animation_when_host_api_is_missing(self):
+        with patch.multiple(report_ui, _animate=None, _cancel_animation=None):
+            chart = self.chart()
+            chart.set_result(self.chart_result(), ("24h", None))
+            chart.show()
+            self.assertEqual(chart._local_reveal.duration(), 360)
+            self.assertEqual(chart._local_reveal.state(), QAbstractAnimation.State.Running)
+            chart._local_reveal.setCurrentTime(120)
+            self.assertTrue(0.0 < chart._reveal_progress < 1.0)
+            chart.hide()
+            self.assertEqual(chart._local_reveal.state(), QAbstractAnimation.State.Stopped)
+            self.assertEqual(chart._reveal_progress, 1.0)
+
+    def test_trend_honors_reduced_motion_in_host_and_standalone(self):
+        for animate in (Mock(), None):
+            with self.subTest(host=animate is not None), patch.multiple(
+                report_ui, _animate=animate, _cancel_animation=Mock() if animate is not None else None
+            ):
+                chart = self.chart(reduced=True)
+                chart.set_result(self.chart_result(), ("24h", None))
+                chart.show()
+                self.assertEqual(chart._reveal_progress, 1.0)
+                if animate is not None:
+                    animate.assert_not_called()
+                else:
+                    self.assertEqual(chart._local_reveal.state(), QAbstractAnimation.State.Stopped)
+                chart.hide()
+
+    def test_trend_reuses_reveal_series_but_rebuilds_for_data_and_size(self):
+        with patch.multiple(report_ui, _animate=None, _cancel_animation=None):
+            chart = self.chart()
+            result = self.chart_result()
+            chart.set_result(result, ("24h", None))
+            with patch.object(chart, "_draw_series", wraps=chart._draw_series) as draw:
+                chart.show()
+                chart._local_reveal.setCurrentTime(60)
+                self.assertFalse(chart.grab().isNull())
+                chart._local_reveal.setCurrentTime(120)
+                self.assertFalse(chart.grab().isNull())
+                self.assertEqual(draw.call_count, 1)
+                chart.resize(650, 260)
+                self.assertFalse(chart.grab().isNull())
+                self.assertEqual(draw.call_count, 2)
+                new_result = self.chart_result()
+                new_result["points"][1]["utilization"] = 35.0
+                chart.set_result(new_result, ("24h", None))
+                self.assertFalse(chart.grab().isNull())
+                self.assertEqual(draw.call_count, 3)
+                chart._local_reveal.setCurrentTime(chart._local_reveal.duration())
+                self.assertFalse(chart.grab().isNull())
+                self.assertEqual(draw.call_count, 3)
+                self.assertIsNone(chart._reveal_series)
+            chart.set_result(new_result, ("24h", "北区"))
+            QTest.keyClick(chart, Qt.Key.Key_End)
+            self.assertEqual(chart._reveal_progress, 1.0)
+            self.assertIsNone(chart._reveal_series)
+            self.assertIn("利用率 35.0%", chart.accessibleDescription())
+            QTest.keyClick(chart, Qt.Key.Key_Escape)
+            self.assertIsNone(chart._selected_index)
+            chart.hide()
 
     def test_history_uses_all_filters_and_exposes_original_values(self):
         self.jobs()

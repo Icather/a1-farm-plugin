@@ -1,9 +1,14 @@
+from importlib.util import module_from_spec, spec_from_file_location
+import sqlite3
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from farm import library as library_module
 from farm.queue_summary import summarize
-from support import Lab
+from support import Lab, package
 
 
 class QueueSummaryTests(unittest.TestCase):
@@ -45,6 +50,72 @@ class QueueSummaryTests(unittest.TestCase):
         self.assertAlmostEqual(rows[first]["remaining_grams"], 3 * self.plate["grams"])
         self.assertEqual(rows[second]["state"], "queued")
         self.assertIn("预热名额", rows[second]["reason"])
+
+    def test_batch_reads_share_one_connection_with_the_actual_plan(self):
+        self.lab.ready()
+        library = self.farm.library
+        plate_id = self.plate["id"]
+        other_id = library.import_file(package(self.lab.root, numbers=(12,), name="第二片"))[0]["id"]
+        first = self.enqueue(targets=[self.a])
+        self.enqueue(targets=[self.a])
+        other = self.farm.enqueue(other_id, targets=[self.b])
+        jobs = self.store.jobs(history=True)
+        missing = {**self.store.get(first), "id": "missing", "plate": "removed"}
+        history = {**missing, "id": "history", "plate": "old", "remaining": 0}
+        jobs.extend([missing, {**missing, "id": "missing-copy"}, history])
+
+        with (
+            patch.object(library, "_connect", wraps=library._connect) as connect,
+            patch.object(library, "_get", wraps=library._get) as get,
+        ):
+            rows = summarize(self.farm, jobs, self.farm.devices())
+            connect.assert_called_once()
+            looked_up = [call.args[1] for call in get.call_args_list]
+            self.assertCountEqual(looked_up, [plate_id, other_id, "removed", plate_id, plate_id, other_id])
+            library.get(plate_id)
+            self.assertEqual(connect.call_count, 2)
+
+        self.assertEqual(rows[first]["state"], "ready")
+        self.assertEqual(rows[other]["state"], "ready")
+        self.assertEqual(rows["missing"]["state"], "attention")
+        self.assertIn("重新导入", rows["missing-copy"]["reason"])
+        self.assertEqual(rows["history"]["remaining_seconds"], 0)
+
+    def test_legacy_library_uses_single_plate_reader_and_keeps_database_errors(self):
+        key = self.enqueue()
+        job = self.store.get(key)
+        missing = {**job, "id": "missing", "plate": "removed"}
+        library = SimpleNamespace(get=self.farm.library.get)
+        with (
+            patch.object(self.farm, "library", library),
+            patch.object(library, "get", wraps=library.get) as get,
+        ):
+            rows = summarize(self.farm, [job, missing, {**missing, "id": "missing-copy"}], [])
+            self.assertCountEqual([call.args[0] for call in get.call_args_list], [self.plate["id"], "removed"])
+            self.assertIsNone(rows["missing"]["remaining_grams"])
+            self.assertEqual(rows[key]["remaining_seconds"], self.plate["seconds"])
+            get.side_effect = sqlite3.OperationalError("database unavailable")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "database unavailable"):
+                summarize(self.farm, [job], [])
+            get.side_effect = ValueError("invalid plate metadata")
+            with self.assertRaisesRegex(ValueError, "invalid plate metadata"):
+                summarize(self.farm, [job], [])
+
+    def test_missing_plate_in_library_owned_by_another_plugin(self):
+        job = self.store.get(self.enqueue())
+        missing = {**job, "id": "missing", "plate": "removed"}
+        spec = spec_from_file_location("_a1ext_other_fixture.library", library_module.__file__)
+        module = module_from_spec(spec)
+        with patch.dict(sys.modules, {spec.name: module}):
+            spec.loader.exec_module(module)
+            library = module.Library(self.farm.library.root)
+            self.assertIsNot(module.LibraryError, library_module.LibraryError)
+            with patch.object(self.farm, "library", library):
+                row = summarize(self.farm, [missing], [])["missing"]
+            with patch.object(self.farm, "library", library), patch.object(library, "read_session", None):
+                legacy_row = summarize(self.farm, [missing], [])["missing"]
+            self.assertEqual(row, legacy_row)
+            self.assertEqual(row["state"], "attention")
 
     def test_wait_reasons_distinguish_refresh_authorization_clear_and_compatibility(self):
         job = self.enqueue(targets=[self.a])

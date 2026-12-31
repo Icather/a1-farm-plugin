@@ -34,8 +34,22 @@ DEFAULT_OPTIONS = {
     "mapping": {},
     "allow_color": False,
 }
+VALIDATION_HMS = "HMS 0500050000010007"
 ACTIVE = {"printing", "preparing", "paused"}
 END = {"finished", "failed", "idle"}
+
+
+def camera_route(device):
+    """Public action for this device only. Never include profile paths or LAN addresses."""
+    key = device["id"]
+    state = device.get("state")
+    if not device.get("fresh") or state not in END | ACTIVE:
+        return {"mode": "refresh", "next_tool": "queue.refresh_devices", "arguments": {"device_ids": [key]}}
+    if device.get("bound") != "host" or not device.get("profile"):
+        return {"mode": "unpaired", "next_tool": "queue.manage_host_devices", "arguments": {}}
+    if state in ACTIVE:
+        return {"mode": "recorded_preview", "next_tool": "queue.camera", "arguments": {"device_id": key}}
+    return {"mode": "idle_stream", "next_tool": "camera.status", "arguments": {"queue_device_id": key}}
 
 
 def options(data=None):

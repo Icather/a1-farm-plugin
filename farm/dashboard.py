@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from .lan import build_control
-from .matching import STATES
+from .matching import STATES, camera_route
 from .widgets import (
     box,
     button,
@@ -39,17 +39,17 @@ from .widgets import (
 )
 
 TINT = {
-    "printing": "#0a806a",
-    "preparing": "#1f6da4",
-    "paused": "#b16216",
-    "failed": "#b44432",
-    "offline": "#8c9aa0",
-    "unknown": "#7b858c",
-    "finished": "#436ebb",
-    "idle": "#0b7362",
-    "clearing": "#876124",
-    "uploading": "#15669d",
-    "accepted": "#15669d",
+    "printing": "#aec0dd",
+    "preparing": "#9aafd1",
+    "paused": "#d1ab78",
+    "failed": "#db918a",
+    "offline": "#a1a6b1",
+    "unknown": "#aab4c3",
+    "finished": "#9daeff",
+    "idle": "#9bbab3",
+    "clearing": "#d1ab78",
+    "uploading": "#9aafd1",
+    "accepted": "#9aafd1",
 }
 ACTIONS = {
     "pause": "暂停打印",
@@ -318,12 +318,12 @@ class Dashboard(QWidget):
         counters = line(b, 10)
         self.values = []
         for name, tint in (
-            ("全部设备", "#1f4149"),
-            ("打印中", "#087f72"),
-            ("空闲", "#275c93"),
-            ("待取件", "#987128"),
-            ("异常 / 暂停", "#a24b33"),
-            ("离线 / 待核", "#71818b"),
+            ("全部设备", "#e6e8ed"),
+            ("打印中", "#aec0dd"),
+            ("空闲", "#9aafd1"),
+            ("待取件", "#d1ab78"),
+            ("异常 / 暂停", "#db918a"),
+            ("离线 / 待核", "#a8b4c7"),
         ):
             c = card(counters, 1, margin=11, gap=2)
             label(c, name, "muted")
@@ -506,11 +506,12 @@ class Dashboard(QWidget):
                 image = label(b, "等待读取相机", "muted")
                 image.setAlignment(Qt.AlignCenter)
                 image.setFixedHeight(135)
-                image.setStyleSheet("background:#e8f0f1;border-radius:5px;color:#506a74")
+                image.setStyleSheet("background:#131417;border-radius:5px;color:#a4afc0")
                 image.setVisible(self.snaps.isChecked())
                 sub = label(b, "", "muted")
                 base = line(b)
                 stats = label(base, "", "small", 1)
+                button(base, "相机", lambda k=node: self.view_camera(k), "link")
                 button(base, "详情", lambda k=node: self.details(k), "link")
                 grid.addWidget(frame, i // ncol, i % ncol)
                 self.nodes[node] = (pick, name, flag, image, sub, stats)
@@ -524,7 +525,7 @@ class Dashboard(QWidget):
             values = fields(d)
             name.setText(name.fontMetrics().elidedText(values[0], Qt.ElideRight, 142))
             flag.setText(values[1])
-            flag.setStyleSheet(f"color:{TINT.get(view_state(d), '#30576b')};font-weight:600;")
+            flag.setStyleSheet(f"color:{TINT.get(view_state(d), '#c3cddd')};font-weight:600;")
             sub.setText(sub.fontMetrics().elidedText(values[3], Qt.ElideMiddle, 226))
             sub.setToolTip(values[3])
             stats.setText(f"{values[2]}   ·   {values[5]}   ·   {values[4]}")
@@ -585,11 +586,12 @@ class Dashboard(QWidget):
             columns=[n for i, (n, _) in enumerate(COLUMNS) if not self.grid.isColumnHidden(i)]
         )
 
-    def authorize(self):
-        devices = self.chosen()
+    def authorize(self, devices=None, enable=None):
+        devices = self.chosen() if devices is None else devices
         if not devices:
-            return
-        enable = not all(d["controllable"] for d in devices)
+            return False
+        if enable is None:
+            enable = not all(d["controllable"] for d in devices)
         if enable and not confirm(
             self,
             "开启本次局域网控制",
@@ -597,14 +599,50 @@ class Dashboard(QWidget):
             "此操作不更改固件和机端模式，不会启动打印。关闭插件后授权失效。",
             "开启本次控制",
         ):
-            return
+            return False
         self.win.farm.authorize([d["id"] for d in devices], enable)
         self.win.refresh_view()
+        return True
 
-    def clear_beds(self):
-        devices = self.chosen()
+    def clear_beds(self, devices=None, on_done=None, on_error=None, on_cancel=None):
+        devices = self.chosen() if devices is None else devices
         if not devices:
-            return
+            return False
+        keys = [d["id"] for d in devices]
+        current = {d["id"]: d for d in self.win.farm.devices()}
+        if not set(keys) <= current.keys():
+            notice(self, "设备已变化", "请刷新后重新选择需要清盘的设备。")
+            return False
+        devices = [current[k] for k in keys]
+        stale = [d["id"] for d in devices if not d.get("fresh") or d.get("origin") != "lan"]
+        if not stale:
+            return self._confirm_beds(devices, on_done, on_error)
+
+        def checked(_):
+            # Keep the original selection. Compare the task/bed signature again after confirmation.
+            fresh = {d["id"]: d for d in self.win.farm.devices()}
+            latest = [fresh.get(key) for key in keys]
+            if any(not d or not d.get("fresh") or d.get("origin") != "lan" for d in latest):
+                if on_done:
+                    on_done([{"device": k, "status": "rejected", "action": "先核实所选设备的直连状态"}
+                             for k in keys])
+                else:
+                    notice(self, "无法确认清盘", "所选设备未全部直连，未放行。请检查配对和连接。")
+                return
+            if not self._confirm_beds(latest, on_done, on_error) and on_cancel:
+                on_cancel()
+
+        return self.win.run("clear", "正在刷新所选设备的清盘状态…",
+                            lambda: self.win.farm.refresh_all(stale), checked, on_error)
+
+    def _confirm_beds(self, devices, on_done, on_error):
+        if any(d["state"] not in ("idle", "finished") or d.get("errors") for d in devices):
+            if on_done:
+                on_done([{"device": d["id"], "status": "rejected", "action": "先确认所选设备均空闲且无报错"}
+                         for d in devices])
+                return True
+            notice(self, "无法确认清盘", "所选设备未全部空闲或仍有报错，未放行。")
+            return False
         unresolved = [
             d for d in devices if d.get("reserved") and d["reserved"]["state"] not in ("finished", "failed")
         ]
@@ -639,11 +677,12 @@ class Dashboard(QWidget):
             if not dialog.exec() or not actual.currentData():
                 return
             resolution = actual.currentData()
-        names = "\n".join(f"{d['name']} · {d.get('serial') or d['host']}" for d in devices)
+        names = "\n".join(f"{d['name']} · {d.get('serial') or d['host']} · {d.get('task') or '空闲'}"
+                          for d in devices)
         if not confirm(
             self,
             "现场确认清盘",
-            names + "\n\n已逐台取下成品、清除残料，打印板放置正确，运动范围内无人和异物？"
+            names + "\n\n已逐台取下成品、清除残料，打印板已放置正确？"
             "\n本次确认在设备状态不变时有效 10 分钟。",
             "确认并复查设备",
         ):
@@ -651,6 +690,7 @@ class Dashboard(QWidget):
 
         def work():
             result = []
+            statuses = []
             for d in devices:
                 try:
                     self.win.farm.clear(
@@ -660,19 +700,27 @@ class Dashboard(QWidget):
                         expected=self.win.farm.clear_signature(d),
                     )
                     result.append(d["name"] + "  ·  已确认清盘")
+                    statuses.append({"device": d["id"], "status": "cleared"})
                 except Exception as exc:
                     result.append(d["name"] + "  ·  " + safe_text(exc))
-            return "\n".join(result)
+                    statuses.append({"device": d["id"], "status": "rejected", "action": "核对当前任务和清盘状态"})
+            return "\n".join(result), statuses
 
-        self.win.run(
+        def finish(output):
+            result, statuses = output
+            if on_done:
+                on_done(statuses)
+            elif len(devices) > 1 or "已确认清盘" not in result:
+                notice(self, "清盘核对", result)
+            else:
+                self.win.status.setText(result)
+
+        return self.win.run(
             "clear",
             "正在核对清盘条件…",
             work,
-            lambda result: (
-                notice(self, "清盘核对", result)
-                if len(devices) > 1 or "已确认清盘" not in result
-                else self.win.status.setText(result)
-            ),
+            finish,
+            on_error,
         )
 
     def control(self, action="pause"):
@@ -762,7 +810,7 @@ class Dashboard(QWidget):
         b.addStretch()
         foot = line(b)
         button(foot, "修改档案", lambda: dialog.done(2))
-        button(foot, "查看快照", lambda: dialog.done(3))
+        button(foot, "查看相机", lambda: dialog.done(3))
         change = button(foot, "设置耗材", lambda: dialog.done(4))
         change.setEnabled(d["controllable"] and d.get("fresh", False))
         foot.addStretch()
@@ -771,16 +819,33 @@ class Dashboard(QWidget):
         if result == 2:
             self.win.network.edit_device(key)
         elif result == 3:
-            self.win.run(
-                "camera-" + key,
-                "正在读取单张画面…",
-                lambda: self.win.farm.picture(key),
-                lambda info: self.show_picture(d, info),
-            )
+            self.view_camera(key)
         elif result == 4:
             select_rows(self.grid, [key])
             self.control("filament_set")
         dialog.deleteLater()
+
+    def view_camera(self, key):
+        if key not in self.data:
+            return
+        d = self.data[key]
+
+        def open_camera(result):
+            mode, info = result
+            if mode == "idle_stream":
+                try:
+                    self.win.farm.open_idle_camera(key)
+                except ValueError as exc:
+                    notice(self, "串流不可用", str(exc))
+            else:
+                self.show_picture(d, info)
+
+        self.win.run(
+            "camera-" + key,
+            "正在核对设备和相机状态…",
+            lambda: self.win.farm.prepare_camera(key),
+            open_camera,
+        )
 
     def show_picture(self, d, info):
         pm = QPixmap()
@@ -807,12 +872,20 @@ class Dashboard(QWidget):
         if not self.snaps.isChecked() or not self.wall_enabled or not self.isVisible():
             return
         for key in self.visible_ids:
-            if not self.data[key].get("fresh"):
-                self.nodes[key][3].setText("先刷新直连状态")
+            device, target = self.data[key], self.nodes[key][3]
+            mode = camera_route(device)["mode"]
+            if mode != "recorded_preview":
+                target.setToolTip("")
+                if mode == "idle_stream":
+                    paint = getattr(self.win.farm.context, "paint_idle_camera", None)
+                    if not paint or not paint(device["profile"], target):
+                        target.setText("点「相机」查看空闲串流")
+                else:
+                    target.setText("先刷新直连状态" if mode == "refresh" else "请先完成主程序配对")
                 continue
             self.win.runner.start(
                 "snap-" + key,
-                lambda k=key: self.win.farm.picture(k),
+                lambda k=key: self.win.farm.picture(k, recorded_only=True),
                 lambda pic, k=key: self.set_picture(k, pic),
                 lambda exc, k=key: self.set_picture(k, None),
             )
@@ -822,8 +895,12 @@ class Dashboard(QWidget):
             return
         target = self.nodes[key][3]
         pm = QPixmap()
+        if camera_route(self.data[key])["mode"] != "recorded_preview":
+            target.clear()
+            target.setToolTip("")
+            return
         if not info or not pm.loadFromData(info["jpeg"], "JPEG"):
-            target.setText("未获得快照")
+            target.setText("暂无跟拍帧")
             target.setToolTip("请核对相机占用、采集隐私设置和网络。")
         else:
             target.setPixmap(

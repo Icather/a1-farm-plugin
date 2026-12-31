@@ -45,10 +45,20 @@ CREATE TABLE IF NOT EXISTS order_jobs(
  job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id), order_id TEXT NOT NULL REFERENCES orders(id));
 CREATE INDEX IF NOT EXISTS by_order ON order_jobs(order_id);
 """
-SCHEMA = SCHEMA_V1 + ORDER_SCHEMA
-_ORDER_COLUMNS = """coalesce(o.id, '') AS order_id, coalesce(o.name, '') AS order_name,
+PROJECT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY NOT NULL, name TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS job_projects(
+ job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id), project_id TEXT NOT NULL REFERENCES projects(id));
+CREATE INDEX IF NOT EXISTS by_project ON job_projects(project_id);
+"""
+SCHEMA_V2 = SCHEMA_V1 + ORDER_SCHEMA
+SCHEMA = SCHEMA_V2 + PROJECT_SCHEMA
+_ORDER_COLUMNS = """coalesce(p.id, '') AS project_id, coalesce(p.name, '') AS project,
+                    coalesce(o.id, '') AS order_id, coalesce(o.name, '') AS order_name,
                     coalesce(o.note, '') AS note, coalesce(o.due, '') AS due"""
-_ORDER_JOIN = "LEFT JOIN order_jobs oj ON oj.job_id=j.id LEFT JOIN orders o ON o.id=oj.order_id"
+_ORDER_JOIN = """LEFT JOIN order_jobs oj ON oj.job_id=j.id LEFT JOIN orders o ON o.id=oj.order_id
+                 LEFT JOIN job_projects jp ON jp.job_id=j.id LEFT JOIN projects p ON p.id=jp.project_id"""
+_RUNS_JOIN = "SELECT r.*,j.name FROM runs r JOIN jobs j ON r.job=j.id"
 DEFAULTS = {
     "heating": 2,
     "wifi": 2,
@@ -76,6 +86,12 @@ def title(value, length=64):
     if not text or text != str(value).strip():
         raise ValueError(f"名称需为 1 至 {length} 个可显示字符")
     return text
+
+
+def project_name(value):
+    if not isinstance(value, str) or value.strip() in ("全部项目", "未分项目"):
+        raise ValueError("请换一个项目名称")
+    return title(value, 48)
 
 
 def _order_details(owner, name, note, due):
@@ -158,13 +174,34 @@ class Store:
         self.path = Path(directory) / "farm.sqlite3"
         self.clock = clock
         self.lock = threading.RLock()
+        self._panel = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db(write=False) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "COMMIT;")
 
     @contextmanager
+    def panel_reads(self):
+        """Share a short read-only handle within this UI refresh, never across threads."""
+        if getattr(self._panel, "connection", None) is not None:
+            yield
+            return
+        with closing(sqlite3.connect(self.path, timeout=10)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            self._panel.connection = conn
+            try:
+                yield
+            finally:
+                del self._panel.connection
+
+    @contextmanager
     def db(self, write=True):
+        panel = getattr(self._panel, "connection", None) if not write else None
+        if panel is not None:
+            with self.lock:
+                yield panel
+            return
         with self.lock, closing(sqlite3.connect(self.path, timeout=10)) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
@@ -224,7 +261,50 @@ class Store:
             db.execute("DELETE FROM devices WHERE id=?", (key,))
             self._log(db, "移除插件设备档案", "", key)
 
-    def add(self, plate, copies, targets, team, settings, owner="本机", name=None, hold=False):
+    def projects(self):
+        with self.db(False) as db:
+            return [dict(r) for r in db.execute("SELECT id,name FROM projects ORDER BY rowid")]
+
+    def save_project(self, name, key=None):
+        name = project_name(name)
+        with self.db() as db:
+            if db.execute("SELECT 1 FROM projects WHERE name=? AND id<>?", (name, key or "")).fetchone():
+                raise ValueError("已有同名项目")
+            if key is None:
+                key = token()
+                db.execute("INSERT INTO projects VALUES(?,?)", (key, name))
+            elif not db.execute("UPDATE projects SET name=? WHERE id=?", (name, key)).rowcount:
+                raise ValueError("项目已不存在，请刷新后重试")
+            self._log(db, "保存项目", name)
+            return key
+
+    def remove_project(self, key):
+        with self.db() as db:
+            if db.execute("SELECT 1 FROM job_projects WHERE project_id=?", (key,)).fetchone():
+                raise ValueError("请先移出项目内的任务，包括历史任务")
+            if not db.execute("DELETE FROM projects WHERE id=?", (key,)).rowcount:
+                raise ValueError("项目已不存在")
+            self._log(db, "移除空项目", key[:8])
+
+    @staticmethod
+    def _group(db, keys, project_id):
+        if project_id:
+            if not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                raise ValueError("项目已不存在，请重新选择")
+            db.executemany("INSERT OR REPLACE INTO job_projects VALUES(?,?)", [(k, project_id) for k in keys])
+        else:
+            db.executemany("DELETE FROM job_projects WHERE job_id=?", [(k,) for k in keys])
+
+    def assign_project(self, key, project_id, *, whole_order=False):
+        with self.db() as db:
+            job = self._one(db, key)
+            keys = [key]
+            if whole_order and job["order_id"]:
+                keys = [r[0] for r in db.execute("SELECT job_id FROM order_jobs WHERE order_id=?", (job["order_id"],))]
+            self._group(db, keys, project_id)
+            self._log(db, "调整所属项目", f"{job['name']} 等 {len(keys)} 项 → {project_id or '未分项目'}")
+
+    def add(self, plate, copies, targets, team, settings, owner="本机", name=None, hold=False, *, project_id=""):
         copies = _copies(copies)
         item = (
             plate["id"],
@@ -235,9 +315,11 @@ class Store:
             options(settings),
         )
         with self.db() as db:
-            return self._insert_job(db, self._next_position(db), item, title(owner), hold, self.clock())
+            key = self._insert_job(db, self._next_position(db), item, title(owner), hold, self.clock())
+            self._group(db, [key], project_id)
+            return key
 
-    def add_many(self, entries, *, owner="本机", order_name="", note="", due="", hold=False):
+    def add_many(self, entries, *, owner="本机", order_name="", note="", due="", hold=False, project_id=""):
         """Validate and enqueue one order atomically, retaining the input order of its jobs."""
         if not isinstance(entries, list) or not entries:
             raise ValueError("订单至少需要一项切片")
@@ -256,6 +338,7 @@ class Store:
             db.executemany(
                 "INSERT INTO order_jobs(job_id,order_id) VALUES(?,?)", ((job, order_id) for job in jobs)
             )
+            self._group(db, jobs, project_id)
         return jobs
 
     @staticmethod
@@ -321,15 +404,27 @@ class Store:
                 ).fetchone()
             )
 
-    def move(self, key, index):
+    def move(self, key, index, *, project_id=None):
         with self.db() as db:
             keys = [
                 r[0] for r in db.execute("SELECT id FROM jobs WHERE remaining>0 ORDER BY position,created")
             ]
+            positions = range(1, len(keys) + 1)
+            if project_id is not None:
+                members = {r[0] for r in db.execute(
+                    "SELECT j.id FROM jobs j LEFT JOIN job_projects p ON p.job_id=j.id "
+                    "WHERE coalesce(p.project_id,'')=?", (project_id,))}
+                positions = [i for i, k in enumerate(keys, 1) if k in members]
+                previous = keys
+                keys = [k for k in keys if k in members]
             if key not in keys:
                 raise ValueError("这项任务没有剩余次数")
             keys.remove(key)
             keys.insert(max(0, int(index)), key)
+            if project_id is not None:
+                for pos, member in zip(positions, keys):
+                    previous[pos - 1] = member
+                keys = previous
             db.executemany("UPDATE jobs SET position=? WHERE id=?", enumerate(keys, 1))
             self._log(db, "调整队列顺序", key[:8])
 
@@ -382,11 +477,24 @@ class Store:
             return [
                 dict(row)
                 for row in db.execute(
-                    """SELECT r.*,j.name FROM runs r JOIN jobs j
-                ON r.job=j.id ORDER BY r.started DESC LIMIT ?""",
+                    _RUNS_JOIN + " ORDER BY r.started DESC LIMIT ?",
                     (limit,),
                 )
             ]
+
+    def runs_page(self, *, job=None, device=None, limit=100, offset=0):
+        conditions, values = [], []
+        for column, value in (("job", job), ("device", device)):
+            if value is not None:
+                conditions.append(f"r.{column}=?")
+                values.append(value)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        with self.db(False) as db:
+            db.execute("BEGIN")
+            total = db.execute("SELECT count(*) FROM runs r" + where, values).fetchone()[0]
+            rows = db.execute(_RUNS_JOIN + where + " ORDER BY r.started DESC,r.id LIMIT ? OFFSET ?",
+                              [*values, limit, offset])
+            return [dict(row) for row in rows], total
 
     def reserve(self, job, device, run, marker, remote, *, report=None):
         """The count and printer are claimed together under a transaction."""
@@ -395,7 +503,7 @@ class Store:
         with self.db() as db:
             before = self._one(db, job["id"])
             if any(before[k] != job[k] for k in ("plate", "options", "targets", "team", "state")):
-                raise ValueError("队列已变化，请重新预检")
+                raise ValueError("队列已变化，本次未派发")
             if before["state"] != "queued" or before["remaining"] < 1:
                 raise ValueError("已暂缓或没有剩余次数")
             if db.execute("SELECT 1 FROM runs WHERE device=? AND open=1", (key,)).fetchone():

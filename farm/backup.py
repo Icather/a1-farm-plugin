@@ -27,7 +27,7 @@ from pathlib import Path
 from .library import LibraryError, MAX_ARCHIVE_BYTES, PAYLOAD_FILE, SUFFIX, _ArchiveReader, _parse_archive
 from .matching import options as print_options
 from .reports import _SCHEMA as REPORT_SCHEMA
-from .store import DEFAULTS, LIMITS, ORDER_SCHEMA, SCHEMA as FARM_SCHEMA, SCHEMA_V1, _order_details
+from .store import DEFAULTS, LIMITS, ORDER_SCHEMA, SCHEMA as FARM_SCHEMA, SCHEMA_V1, SCHEMA_V2, PROJECT_SCHEMA, project_name, _order_details
 
 
 _FARM = "farm.sqlite3"
@@ -120,9 +120,9 @@ def _schema(database: sqlite3.Connection) -> set[tuple]:
 
 
 @lru_cache(maxsize=4)
-def _expected_schema(name: str, *, legacy: bool = False) -> set[tuple]:
+def _expected_schema(name: str, *, legacy: bool = False, v2: bool = False) -> set[tuple]:
     definition = {
-        _FARM: SCHEMA_V1 if legacy else FARM_SCHEMA,
+        _FARM: SCHEMA_V1 if legacy else SCHEMA_V2 if v2 else FARM_SCHEMA,
         _REPORTS: REPORT_SCHEMA,
         _LIBRARY: _LIBRARY_SCHEMA,
     }[name]
@@ -134,7 +134,7 @@ def _expected_schema(name: str, *, legacy: bool = False) -> set[tuple]:
 def _check_database(database: sqlite3.Connection, name: str, *, integrity: bool = True) -> bool:
     """Validate exactly the supported schemas. Return False for a legacy farm database."""
     observed = _schema(database)
-    current = observed == _expected_schema(name)
+    current = observed == _expected_schema(name) or (name == _FARM and observed == _expected_schema(name, v2=True))
     legacy = name == _FARM and not current and observed == _expected_schema(name, legacy=True)
     if database.execute("PRAGMA user_version").fetchone()[0] != 0 or not (current or legacy):
         raise BackupError(f"数据库结构或版本不受支持（{name}）")
@@ -254,6 +254,13 @@ def _references(stage: Path) -> dict[str, dict[int, tuple[dict, str | None]]]:
     with closing(_connect(stage / _FARM, snapshot=True)) as farm:
         if _check_database(farm, _FARM):
             _validate_orders(farm)
+            if _schema(farm) == _expected_schema(_FARM):
+                for key, name in farm.execute("SELECT id,name FROM projects"):
+                    try:
+                        if not isinstance(key, str) or len(key) != 32 or not key.isalnum() or project_name(name) != name:
+                            raise ValueError
+                    except ValueError:
+                        raise BackupError("项目记录无效") from None
         for key, data in farm.execute("SELECT k, v FROM settings"):
             value = json.loads(data)
             if (
@@ -514,7 +521,7 @@ def _open_runs(root: Path) -> bool:
 def _hold_restored_tasks(path: Path) -> tuple[int, int]:
     with closing(sqlite3.connect(path)) as database, database:
         database.execute("PRAGMA trusted_schema=OFF")
-        database.executescript("BEGIN IMMEDIATE;\n" + ORDER_SCHEMA)
+        database.executescript("BEGIN IMMEDIATE;\n" + ORDER_SCHEMA + PROJECT_SCHEMA)
         held = database.execute("UPDATE jobs SET state='held' WHERE state='queued'").rowcount
         unknown = database.execute(
             """UPDATE runs SET state='unknown', heating=0, updated=?,

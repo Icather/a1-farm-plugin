@@ -14,7 +14,7 @@ from pathlib import Path
 from .devices import AGE, Gateway, bind, identity, passive_status, safe_reason, saved_profiles, unbind
 from .lan import build_control, build_start
 from .library import Library
-from .matching import ACTIVE, END, clean, match, telemetry
+from .matching import ACTIVE, END, VALIDATION_HMS, camera_route, clean, match, telemetry
 from .reports import Reports
 from .store import Store, title, token
 
@@ -261,8 +261,34 @@ class Farm:
         self.reports.sample(self.devices(), now=self.clock())
         return results
 
-    def picture(self, key):
+    def prepare_camera(self, key):
+        """Worker step shared by the native device page and confirmed queue.camera."""
         d = self.get(key)
+        if camera_route(d)["mode"] == "refresh":
+            d = self.refresh(key)
+        mode = camera_route(d)["mode"]
+        if mode == "refresh":
+            raise Blocked("无法核实设备状态，请检查配对和网络，使用 queue.refresh_devices 刷新此设备。")
+        if mode == "unpaired":
+            raise Blocked("请先在主程序中为此设备完成局域网配对。")
+        if mode == "idle_stream":
+            return mode, None
+        return mode, self.picture(key, recorded_only=True)
+
+    def open_idle_camera(self, key):
+        # Revalidate after crossing the worker/UI boundary. The host checks the
+        # unique binding and waits for fresh idle telemetry before connecting.
+        if camera_route(self.get(key))["mode"] != "idle_stream":
+            raise Blocked("设备状态已变化，请刷新后再查看相机。")
+        open_stream = getattr(self.context, "open_idle_camera", None)
+        if not callable(open_stream):
+            raise Blocked("此主程序请用 devices.list 查找设备，再用 camera.status → camera.open 查看空闲串流。")
+        return open_stream(key)
+
+    def picture(self, key, *, recorded_only=False):
+        d = self.get(key)
+        if recorded_only and camera_route(d)["mode"] != "recorded_preview":
+            raise Blocked("设备状态已变化，请刷新后再查看相机。")
         if d.get("profile") is not None:
             from a1risk import privacy
 
@@ -272,6 +298,8 @@ class Farm:
             local = self.context.preview(d["profile"])
             if local and local.get("jpeg"):
                 return local
+        if recorded_only:
+            raise Blocked("当前任务还没有可用的本机跟拍帧，请稍后查看。")
         if not d["fresh"]:
             raise Blocked("需要先刷新设备状态")
         return self.gateway.picture(d)
@@ -378,10 +406,10 @@ class Farm:
             self.store.log("已确认取件并清盘", "本次许可 10 分钟内有效", key)
             return self.get(key)
 
-    def enqueue(self, plate_id, copies=1, targets=(), team="", settings=None, owner="本机", name=None):
+    def enqueue(self, plate_id, copies=1, targets=(), team="", settings=None, owner="本机", name=None, *, project_id=""):
         with self.store.lock:
             plate = self.library.get(plate_id)
-            return self.store.add(plate, copies, targets, team, settings or {}, owner, name)
+            return self.store.add(plate, copies, targets, team, settings or {}, owner, name, project_id=project_id)
 
     def remove(self, plate_id):
         with self.store.lock:
@@ -442,6 +470,8 @@ class Farm:
         check = check or self._eligible(job, device)
         return {
             "job": job["id"],
+            "project": job.get("project", ""),
+            "project_id": job.get("project_id", ""),
             "device": device["id"],
             "name": job["name"],
             "printer": device["name"],
@@ -461,7 +491,7 @@ class Farm:
     def _validate_offer(self, job, device, plate, offer, *, uploading=False):
         check = self._eligible(job, device, plate, uploading=uploading)
         if self.offer(job, device, check) != offer:
-            raise Blocked("设备、选料或任务已变化，请重新确认")
+            raise Blocked("设备、选料或任务已变化，本次未派发")
         if self.stop.is_set():
             raise Blocked("插件正在退出")
         return check
@@ -482,9 +512,24 @@ class Farm:
             "flow_cali": job["options"]["flow_cali"],
         }
 
-    def dispatch(self, offer, *, confirmed=False):
-        if confirmed is not True:
-            raise Blocked("派单前必须逐项预检并确认")
+    def dispatch_jobs(self, job_ids):
+        """Allocate this selection once, then send it on the same worker."""
+        if not job_ids:
+            return []
+        offers = self.plan(jobs=set(job_ids))
+        return self.dispatch_batch(offers) if offers else []
+
+    def print_once(self, plate_id, device_id, settings=None):
+        """A one-off request never becomes an unattended future queue item."""
+        key = self.enqueue(plate_id, targets=[device_id], settings=settings)
+        try:
+            return self.dispatch_jobs([key])
+        finally:
+            # Rejected requests return their reservation. Never cancel a sent or uncertain run.
+            if self.store.get(key)["remaining"]:
+                self.store.edit(key, state="cancelled")
+
+    def dispatch(self, offer):
         key = offer["device"]
         with self.locks[key]:
             job = self.store.get(offer["job"])
@@ -495,6 +540,7 @@ class Farm:
             marker, remote = "A1-" + run[:12], "plate_" + run[:20] + ".gcode.3mf"
             self.store.reserve(job, d, run, marker, remote, report=self._report_start(run, job, d, plate))
             sent = False
+            phase, code = "validation", None
             try:
                 self.report_pending = not self.store.flush(self.reports)
                 path = self.library.verify(plate["id"])
@@ -518,11 +564,13 @@ class Farm:
                     with self.lock:
                         self.progress[key] = (done, total)
 
+                phase = "upload"
                 result = client.upload(path, remote, progress=progress)
                 if result != remote:
                     raise Blocked("设备返回的文件名与本次上传不一致")
                 self.library.verify(plate["id"])
 
+                phase = "precheck"
                 # Upload in parallel. Serialize final status and MQTT handshake through publication.
                 @contextmanager
                 def commit():
@@ -550,6 +598,7 @@ class Farm:
                     current = self._save(d, client)
                     self._validate_offer(job, current, plate, offer, uploading=True)
                     client.publish_guard = commit
+                    phase = "publish"
                     reply = client.start(remote, plate["plate"], flags)
                     if not sent and reply.get("status") != "rejected":
                         raise Blocked("设备通道未能核实派单许可")
@@ -557,6 +606,22 @@ class Farm:
                 if state not in ("accepted", "rejected", "unknown"):
                     state = "unknown"
                 detail = clean(reply.get("message"), 180)
+                if sent and state != "unknown":
+                    phase = "reply"
+                if state == "rejected" and sent:
+                    # One read only. Never repeat the publish or free an occupied bed on a conflicting reply.
+                    code = reply.get("error_code")
+                    if type(code) is int and 0 < abs(code) <= 0xffffffff:
+                        detail += f" 错误码 {code}"
+                    try:
+                        after = self._save(d, client)
+                    except Exception:
+                        after = None
+                    if after and after["state"] in ACTIVE:
+                        state = "unknown"
+                        detail = "收到拒绝回执，但设备正在运行。核实原任务，禁止重发。"
+                    elif after and VALIDATION_HMS in after.get("errors", ()):
+                        detail = f"{VALIDATION_HMS} 命令校验失败。请核实设备上没有同一任务后，通过官方 Studio 发送。"
             except Exception as exc:
                 state = "unknown" if sent else "rejected"
                 detail = clean(str(exc)) if isinstance(exc, Blocked) else safe_reason(exc)
@@ -571,17 +636,21 @@ class Farm:
                 self.store.update_run(run, state=state, note=detail)
                 self.store.log("请求打印 · " + marker, detail, key)
             self.report_pending = not self.store.flush(self.reports)
-            return {"device": key, "name": d["name"], "run": run, "status": state, "message": detail}
+            result = {"device": key, "name": d["name"], "run": run, "status": state, "message": detail,
+                      "phase": phase}
+            if type(code) is int and 0 < abs(code) <= 0xffffffff:
+                result["error_code"] = code
+            return result
 
-    def dispatch_batch(self, offers, *, confirmed=False):
-        if confirmed is not True or not offers:
-            raise Blocked("请确认本次派单清单")
+    def dispatch_batch(self, offers):
+        if not offers:
+            return []
         if len({o["device"] for o in offers}) != len(offers):
             raise Blocked("同一台设备只能在本批出现一次")
 
         def send(o):
             try:
-                return self.dispatch(o, confirmed=True)
+                return self.dispatch(o)
             except ValueError as exc:
                 return {
                     "device": o["device"],

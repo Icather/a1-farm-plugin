@@ -908,7 +908,7 @@ class ShareService:
 _HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>A1 农场共享看板</title><link rel="stylesheet" href="/board.css"><script src="/board.js" defer></script></head>
-<body><header class="mast"><div class="wrap mast-inner"><h1>A1 农场共享看板</h1><div class="account" id="account" hidden>
+<body><header class="mast"><div class="wrap mast-inner"><h1><b>A1</b> <span>农场共享看板</span></h1><div class="account" id="account" hidden>
 <span id="account-name"></span><button id="logout" type="button" class="quiet">退出</button></div></div></header>
 <main class="wrap">
 <section class="panel login" id="login-panel">
@@ -936,38 +936,182 @@ _HTML = """<!doctype html>
 </section></main></body></html>"""
 
 
-_CSS = """*{box-sizing:border-box}
-:root{color-scheme:light;--ink:#1a2c26;--quiet:#486157;--line:#d8e2dc;--green:#216548;--pale:#e9f2ed;--white:#fff}
-body{margin:0;font:16px/1.5 system-ui,"Microsoft YaHei UI",sans-serif;background:#f4f6f4;color:var(--ink)}
-.wrap{width:min(100% - 32px,1120px);margin:auto}
-.mast{background:#163c32;color:white;border-bottom:1px solid #113529}.mast-inner{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:18px 0}
-h1,h2,h3,p{margin:0}h1{font-size:clamp(21px,3vw,30px);font-weight:650}
-h2{font-size:19px;margin:0 0 14px}h3{font-size:17px;margin:0 0 10px}
-main{padding:24px 0 40px}.layout{display:grid;grid-template-columns:1.08fr 1fr;gap:18px}
-.panel{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:20px;min-width:0}
-.login{max-width:420px;margin:25px auto}.login button{margin-top:14px}
-.overview{display:grid;gap:10px;grid-template-columns:repeat(4,1fr);margin:10px 0 16px}
-.metric{background:var(--pale);padding:10px 13px;border-radius:8px;color:var(--quiet);font-size:14px}
-.metric strong{display:block;font-size:24px;color:var(--ink)}
-.bar,.account{display:flex;align-items:center;justify-content:space-between;gap:10px}.bar{color:var(--quiet);font-size:14px}
-.filter{display:grid;grid-template-columns:1fr 1.25fr;gap:10px}
-label{display:block;color:var(--quiet);font-size:14px}
-input,select,button{font:inherit;border-radius:7px;min-height:42px}
-input,select{width:100%;background:white;border:1px solid #aebdb4;color:var(--ink);padding:7px 9px;margin:4px 0 9px}
-button{background:var(--green);color:white;border:1px solid transparent;padding:7px 14px;cursor:pointer}
-button[disabled]{opacity:.55;cursor:default}.quiet{background:var(--white);border-color:var(--line);color:var(--green)}.account .quiet{min-height:36px}
-.cards{list-style:none;padding:0;margin:5px 0 12px;display:grid;gap:8px}
-.card{padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:#fbfdfb;overflow-wrap:anywhere}
-.card-title{display:flex;justify-content:space-between;gap:8px;align-items:center}.state,.hint,.detail{color:var(--quiet);font-size:13px}
-.files-select{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;border:1px solid var(--line);background:#fbfdfb;color:var(--ink)}
-.files-select[aria-pressed=true]{border-color:var(--green);background:var(--pale)}
-.message{color:#334e42;overflow-wrap:anywhere}.message:not(:empty){margin:9px 0}.notice:not(:empty){min-height:36px;padding:8px 12px;background:var(--pale);border-radius:8px}
-#request{border-top:1px solid var(--line);padding-top:15px;margin-top:15px}#request .hint{margin-top:8px}
-#selected-file{margin-bottom:9px;overflow-wrap:anywhere}
-progress{width:100%;height:9px;accent-color:var(--green);display:block;margin:7px 0}
-[hidden]{display:none!important}:focus-visible{outline:3px solid #ae6418;outline-offset:2px}
-@media(max-width:700px){.layout{grid-template-columns:1fr}.mast-inner{align-items:flex-start}.panel{padding:15px}}
-@media(max-width:400px){.wrap{width:calc(100% - 20px)}.overview{grid-template-columns:repeat(2,1fr)}.account{gap:5px}.account span{display:none}}
+_CSS = """:root {
+  color-scheme: dark;
+  --background: #111214;
+  --panel: #191a1e;
+  --elevated: #202127;
+  --line: #32343d;
+  --ink: #e4e6eb;
+  --muted: #a1a6b2;
+  --accent: #dfe5ee;
+  --accent-ink: #171a22;
+  --blue: #9aafd1;
+  --danger: #db918a;
+  --warning: #d1ab78;
+  --selected: #282e3a;
+  --indicator: #a5b5d3;
+  --success: #8fb6a7;
+  --mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--ink);
+  font: 14px/1.55 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+}
+
+.wrap { width: min(calc(100% - 60px), 1260px); margin-inline: auto; }
+.mast { border-bottom: 1px solid var(--line); background: var(--panel); }
+.mast-inner, .bar, .account { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.mast-inner { min-height: 64px; padding-block: 10px; }
+h1, h2, h3, p { margin: 0; }
+h1 { display: flex; align-items: center; gap: 8px; font-size: 16px; line-height: 1.3; }
+h1 b {
+  display: grid;
+  flex: 0 0 34px;
+  place-items: center;
+  height: 34px;
+  border: 1px solid #505d73;
+  border-radius: 5px;
+  background: var(--selected);
+  color: var(--accent);
+  font: 700 15px/1 var(--mono);
+}
+
+h2 { font-size: 18px; margin-bottom: 12px; }
+h3 { font-size: 16px; margin-bottom: 8px; }
+main { padding: 20px 0 40px; }
+.account, .bar { color: var(--muted); }
+.account span { overflow-wrap: anywhere; }
+.bar { min-height: 38px; }
+#refreshed, .metric strong, .detail, #copies, input[type=password] {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.panel { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+.login { max-width: 405px; margin: clamp(14px, 8vh, 74px) auto 0; padding: 21px; }
+.login button { margin-top: 6px; min-width: 96px; }
+.overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin: 10px 0 14px; }
+.metric { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 10px 13px; color: var(--muted); }
+.metric strong { display: block; margin-bottom: 1px; color: var(--ink); font-size: 27px; line-height: 1.15; }
+.metric.active strong { color: var(--blue); }
+.metric.attention strong { color: var(--warning); }
+
+.filter { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 9px; }
+label { display: block; min-width: 0; color: var(--muted); font-size: 13px; }
+input, select, button { min-height: 38px; border-radius: 5px; font: inherit; }
+input, select {
+  width: 100%;
+  margin: 4px 0 9px;
+  padding: 7px 9px;
+  border: 1px solid #535767;
+  background: var(--background);
+  color: var(--ink);
+}
+input::placeholder { color: #9298a6; }
+button {
+  padding: 7px 13px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+button:not(:disabled):hover { background: #edf1f7; border-color: #edf1f7; }
+button:disabled { background: var(--panel); border-color: var(--line); color: #9095a0; cursor: default; }
+.quiet { border-color: var(--line); background: var(--elevated); color: var(--ink); }
+.quiet:not(:disabled):hover, .files-select:not(:disabled):hover { background: #2b2e36; border-color: #6c7588; }
+:focus-visible { outline: 2px solid var(--indicator); outline-offset: 2px; }
+
+.cards { display: grid; gap: 7px; list-style: none; margin: 4px 0 0; padding: 0; }
+.card { padding: 9px 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--background); overflow-wrap: anywhere; }
+.card-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.state, .hint, .detail { color: var(--muted); font-size: 12px; }
+.state { flex: 0 1 auto; border: 1px solid currentColor; border-radius: 4px; padding: 1px 6px; text-align: right; }
+.state.active { color: var(--blue); }
+.state.attention { color: var(--warning); }
+.state.error { color: var(--danger); }
+.card .detail { margin-top: 3px; }
+.files-select {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--ink);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.files-select strong { min-width: 0; }
+.files-select .detail { flex: 0 1 auto; text-align: right; font-weight: 400; }
+.files-select[aria-pressed=true], .files-select[aria-pressed=true]:hover {
+  border-color: #748199;
+  background: var(--selected);
+}
+#more-files { margin-top: 9px; }
+
+.message { color: var(--warning); overflow-wrap: anywhere; }
+.message:not(:empty) { margin: 9px 0; }
+.notice:not(:empty) { min-height: 36px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--elevated); }
+#request { margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--line); }
+#request .hint { margin-top: 7px; }
+#selected-file { margin-bottom: 8px; color: var(--muted); overflow-wrap: anywhere; }
+progress { appearance: none; display: block; width: 100%; height: 7px; margin: 7px 0; border: 0; border-radius: 2px; background: var(--elevated); color: var(--blue); }
+progress::-webkit-progress-bar { border-radius: 2px; background: var(--elevated); }
+progress::-webkit-progress-value { border-radius: 2px; background: var(--blue); }
+progress::-moz-progress-bar { border-radius: 2px; background: var(--blue); }
+
+@media (max-width: 760px) {
+  .wrap { width: calc(100% - 28px); }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .panel { padding: 13px; }
+}
+
+@media (max-width: 520px) {
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mast-inner { flex-wrap: wrap; }
+  .account { margin-left: auto; }
+  .account button { min-height: 34px; padding-inline: 8px; }
+  .files-select { flex-wrap: wrap; row-gap: 2px; }
+  .files-select .detail { text-align: left; }
+}
+
+/* Motion follows an input or a visible state change. */
+button, a, input, select { touch-action: manipulation; }
+button {
+  -webkit-tap-highlight-color: #a5b5d326;
+  transition: background-color .16s ease, border-color .16s ease, color .16s ease,
+    transform .13s cubic-bezier(.2,.7,.3,1), box-shadow .16s ease;
+}
+button:not(:disabled):active { transform: translateY(1px); transition-duration: .08s; }
+button[aria-busy=true] { cursor: wait; opacity: .76; }
+@media (hover: none) {
+  button:not(:disabled):active { background-color: var(--selected); }
+}
+@media (prefers-reduced-motion: reduce) {
+  button, .job, .files-select, dialog { transition: none !important; }
+  button:not(:disabled):active { transform: none; }
+}
+
+h1 b { color: var(--indicator); background: var(--selected); }
+.state.ready { border-color: #5b606d; }
+.files-select[aria-pressed=true] { box-shadow: inset 2px 0 var(--indicator); }
+.notice.notice-success { color: var(--success); }
+@media (hover: none) {
+  button:not(.quiet):not(.files-select):not(:disabled):active { background-color: #c9d3e3; }
+}
+@media (pointer: coarse) {
+  input, select, button { min-height: 42px; }
+}
 """
 
 
@@ -979,7 +1123,29 @@ const el = (tag, text, style) => {
   if (style) node.className = style;
   return node;
 };
-const quiet = (message) => { by('notice').textContent = message; };
+const motionPreference = matchMedia('(prefers-reduced-motion: reduce)');
+const transitions = new WeakMap();
+function reveal(element, distance=4, opacity=.8, duration=165) {
+  transitions.get(element)?.cancel();
+  if (motionPreference.matches || typeof element.animate !== 'function') return;
+  const animation = element.animate([
+    {opacity, transform:'translateY(' + distance + 'px)'},
+    {opacity:1, transform:'none'}
+  ], {duration, easing:'cubic-bezier(.2,.7,.3,1)'});
+  transitions.set(element, animation);
+}
+function setText(element, value) {
+  const text = String(value);
+  if (element.textContent !== text) element.textContent = text;
+}
+const deviceViews = new Map();
+let metricCounts = [], lastFileView = '';
+const quiet = (message, success=false) => {
+  const notice = by('notice');
+  setText(notice, message);
+  notice.classList.toggle('notice-success', success);
+  if (success) reveal(notice, 3, .62, 160);
+};
 let account = null, devices = [], groups = [], files = [], selected = null, offset = 0, more = false;
 let fileEpoch = 0, statusPending = false, fileTimer;
 
@@ -1006,6 +1172,7 @@ async function api(path, body) {
 function loggedOut(text='') {
   account = null; devices = []; groups = []; files = []; selected = null; fileEpoch++;
   by('devices').replaceChildren(); by('files').replaceChildren(); by('overview').replaceChildren();
+  deviceViews.clear(); metricCounts = []; lastFileView = '';
   by('device-group').replaceChildren(); by('request-group').replaceChildren();
   by('submit').disabled = true; by('selected-file').textContent = '请选择一个文件';
   by('device-search').value = ''; by('file-search').value = '';
@@ -1019,87 +1186,162 @@ function groupOptions(select, first) {
   if (groups.some(group => group.id === value)) select.value = value;
 }
 
-function showDevices() {
+function showOverview() {
   const overview = by('overview');
-  overview.replaceChildren();
   const tally = [
-    ['设备', devices.length], ['打印中', devices.filter(d => d.fresh && d.state === '打印中').length],
-    ['空闲', devices.filter(d => d.fresh && d.state === '空闲').length],
-    ['待核对', devices.filter(d => !d.fresh || ['离线','异常','待核对'].includes(d.state)).length]
+    ['设备', devices.length, ''],
+    ['打印中', devices.filter(d => d.fresh && d.state === '打印中').length, 'active'],
+    ['空闲', devices.filter(d => d.fresh && d.state === '空闲').length, 'ready'],
+    ['待核对', devices.filter(d => !d.fresh || ['离线','异常','待核对'].includes(d.state)).length, 'attention']
   ];
-  for (const [name, count] of tally) {
-    const card = el('div', undefined, 'metric'); card.append(el('strong', count), el('span', name)); overview.append(card);
+  if (!metricCounts.length) {
+    metricCounts = tally.map(([name, count, tone]) => {
+      const card = el('div', undefined, 'metric ' + tone);
+      const metric = el('strong', count);
+      card.append(metric, el('span', name));
+      overview.append(card);
+      return metric;
+    });
   }
+  tally.forEach(([,count],index)=>setText(metricCounts[index],count));
+}
+
+function deviceView(key) {
+  if (deviceViews.has(key)) return deviceViews.get(key);
+  const row = el('li', undefined, 'card');
+  const title = el('div', undefined, 'card-title');
+  const view = {
+    row, name: el('strong'), state: el('span', '', 'state'),
+    group: el('p', '', 'detail'), bar: el('progress'),
+    progress: el('p', '', 'detail'), mats: el('p', '', 'detail')
+  };
+  view.bar.max = 100;
+  view.bar.setAttribute('aria-label','打印进度');
+  title.append(view.name, view.state);
+  row.append(title, view.group, view.bar, view.progress, view.mats);
+  deviceViews.set(key, view);
+  return view;
+}
+
+function showDevices(fromFilter=false) {
   const filter = by('device-group').value, query = by('device-search').value.trim().toLowerCase();
   const rows = by('devices');
-  rows.replaceChildren();
+  const counts = new Map(), visible = [], activeKeys = new Set();
   for (const d of devices) {
     const group = groups.find(g => g.id === d.group)?.name || '未分组';
+    const baseKey = JSON.stringify([d.group,d.name]);
+    const occurrence = counts.get(baseKey) ?? 0;
+    counts.set(baseKey, occurrence + 1);
+    const key = baseKey + occurrence;
+    activeKeys.add(key);
     const terms = [d.name, group, ...d.materials.map(item => item.type)].join(' ').toLowerCase();
     if ((filter && d.group !== filter) || !terms.includes(query)) continue;
-    const row = el('li', undefined, 'card'), title = el('div', undefined, 'card-title');
-    title.append(el('strong', d.name), el('span', d.fresh ? d.state : d.state + ' · 待更新', 'state'));
-    row.append(title, el('p', group, 'detail'));
-    if (d.fresh && d.state === '打印中' && d.progress !== null) {
-      const bar = el('progress'); bar.value = d.progress; bar.max = 100; bar.setAttribute('aria-label','打印进度');
-      row.append(bar, el('p', d.progress + '%' + (d.remaining === null ? '' : ' · 预计 ' + d.remaining + ' 分钟'), 'detail'));
+    const view = deviceView(key);
+    const tone = !d.fresh || d.state === '待核对' ? 'attention'
+      : d.state === '打印中' ? 'active' : d.state === '空闲' ? 'ready'
+      : ['离线', '异常'].includes(d.state) ? 'error' : '';
+    setText(view.name, d.name);
+    view.state.className = 'state ' + tone;
+    setText(view.state,d.fresh ? d.state : d.state + ' · 待更新');
+    setText(view.group,group);
+    const printing = d.fresh && d.state === '打印中' && d.progress !== null;
+    view.bar.hidden = view.progress.hidden = !printing;
+    if (printing) {
+      if (view.bar.value !== d.progress) view.bar.value = d.progress;
+      setText(view.progress, d.progress + '%' + (d.remaining === null ? '' : ' · 预计 ' + d.remaining + ' 分钟'));
     }
     const mats = d.materials.map(m => (m.slot < 0 ? '外挂' : '槽 ' + (m.slot + 1)) + ' ' + m.type +
       (m.remain === null ? '' : ' ' + m.remain + '%'));
-    if (mats.length) row.append(el('p', mats.join(' · '), 'detail'));
-    rows.append(row);
+    view.mats.hidden = mats.length === 0;
+    if (mats.length) setText(view.mats, mats.join(' · '));
+    visible.push(view.row);
   }
-  if (!rows.childElementCount) rows.append(el('li', '没有匹配的打印机', 'detail'));
+  for (const key of deviceViews.keys()) if (!activeKeys.has(key)) deviceViews.delete(key);
+  if (!visible.length) {
+    visible.push(rows.querySelector('.results-empty') || el('li', '没有匹配的打印机', 'detail results-empty'));
+  }
+  let changed = rows.children.length !== visible.length;
+  visible.forEach((row,index)=>{
+    const at = rows.children[index];
+    if (at !== row) {
+      rows.insertBefore(row, at ?? null);
+      changed = true;
+    }
+  });
+  while (rows.children.length > visible.length) rows.lastElementChild.remove();
+  if (fromFilter && changed) reveal(rows, 3, .81, 145);
 }
 
-async function refresh() {
+async function refresh(feedback=false) {
   if (statusPending) return;
   statusPending=true;
-  by('refresh').disabled = true;
+  if (feedback) by('refresh').setAttribute('aria-busy','true');
   try {
     const data = await api('/api/status'); const first = account === null;
     const downgraded = account?.role !== data.account.role;
+    const groupsChanged = first || JSON.stringify(groups) !== JSON.stringify(data.groups);
     account = data.account; devices = data.devices; groups = data.groups;
     by('account').hidden = false; by('board').hidden = false; by('login-panel').hidden = true;
     by('account-name').textContent = account.username + (account.role === 'operator' ? ' · 申请人' : ' · 查看者');
     by('request').hidden = account.role !== 'operator';
-    groupOptions(by('device-group'), '全部分组'); groupOptions(by('request-group'), '任意分组');
-    by('refreshed').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false});
+    if (groupsChanged) {
+      groupOptions(by('device-group'), '全部分组');
+      groupOptions(by('request-group'), '任意分组');
+    }
+    setText(by('refreshed'), '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false}));
+    showOverview();
     showDevices();
+    if (feedback) reveal(first ? by('board') : by('refreshed'), 4, .68, 170);
     if (first) await loadFiles(false);
     else if (downgraded) showFiles();
   } catch (error) {
     if (error.status === 401) loggedOut(account ? '会话已失效，请重新登录' : '');
     else if (account) quiet(error.message); else by('login-message').textContent = error.message;
-  } finally { statusPending=false; by('refresh').disabled = false; }
+  } finally { statusPending=false; by('refresh').removeAttribute('aria-busy'); }
 }
 
 function describe(file) { return file.name + (file.plate === null ? '' : ' · 盘 ' + file.plate); }
-function showFiles() {
-  const list = by('files'); list.replaceChildren();
+function updateFileSelection() {
+  for (const button of by('files').querySelectorAll('.files-select')) {
+    button.setAttribute('aria-pressed',String(button.dataset.plate === selected?.plate_id));
+  }
+}
+function showFiles(feedback=false) {
+  const list = by('files');
+  const current = JSON.stringify([account?.role,files]);
+  by('more-files').hidden = !more;
+  if (current === lastFileView) return;
+  lastFileView = current;
+  const fragment = document.createDocumentFragment();
   for (const file of files) {
     const row = el('li');
     const materials = file.materials.map(m => m.type + (m.grams === null ? '' : ' ' + m.grams + ' g')).join(' · ');
     const label = materials || (file.seconds === null ? '' : '约 ' + Math.round(file.seconds / 60) + ' 分钟');
     if (account?.role === 'operator') {
       const button = el('button', undefined, 'files-select'); button.type = 'button';
-      button.setAttribute('aria-pressed', selected?.plate_id === file.plate_id ? 'true' : 'false');
+      button.dataset.plate = file.plate_id;
       button.append(el('strong', describe(file)), el('span', label, 'detail'));
       button.addEventListener('click', () => {
-        selected = file; by('selected-file').textContent = describe(file);
-        by('submit').disabled = false; showFiles();
+        if (selected?.plate_id === file.plate_id) return;
+        selected = file;
+        setText(by('selected-file'), describe(file));
+        by('submit').disabled = false;
+        updateFileSelection();
+        reveal(by('selected-file'), 2, .64, 150);
       });
       row.append(button);
     } else {
       row.className='card'; row.append(el('strong', describe(file)), el('p', label, 'detail'));
     }
-    list.append(row);
+    fragment.append(row);
   }
-  if (!list.childElementCount) list.append(el('li', '没有匹配的切片文件', 'detail'));
-  by('more-files').hidden = !more;
+  if (!fragment.childElementCount) fragment.append(el('li', '没有匹配的切片文件', 'detail'));
+  list.replaceChildren(fragment);
+  updateFileSelection();
+  if (feedback) reveal(list, 3, .78, 150);
 }
 
-async function loadFiles(add) {
+async function loadFiles(add, feedback=false) {
   if (!account) return;
   const epoch = ++fileEpoch, start = add ? offset : 0;
   by('more-files').disabled = true;
@@ -1108,7 +1350,7 @@ async function loadFiles(add) {
     const result = await api('/api/plates?' + query);
     if (epoch !== fileEpoch || !account) return;
     files = add ? files.concat(result.plates) : result.plates;
-    offset = start + result.plates.length; more = result.more; showFiles();
+    offset = start + result.plates.length; more = result.more; showFiles(feedback);
   } catch (error) {
     if (epoch !== fileEpoch) return;
     if (error.status === 401) loggedOut('会话已失效，请重新登录'); else quiet(error.message);
@@ -1123,12 +1365,12 @@ by('login').addEventListener('submit', async event => {
   button.disabled = true; by('login-message').textContent = '';
   try {
     await api('/api/login', {username:form.username.value, password:form.password.value});
-    form.password.value = ''; await refresh();
+    form.password.value = ''; await refresh(true);
   } catch (error) { by('login-message').textContent = error.message; }
   finally { button.disabled = false; }
 });
 by('logout').addEventListener('click', async () => {
-  try { await api('/api/logout', {}); loggedOut(); }
+  try { await api('/api/logout', {}); loggedOut(); reveal(by('login-panel'), 4, .7, 170); }
   catch (error) { if (error.status === 401) loggedOut(); else quiet(error.message); }
 });
 by('request').addEventListener('submit', async event => {
@@ -1138,19 +1380,19 @@ by('request').addEventListener('submit', async event => {
   try {
     const result = await api('/api/request', {plate_id:selected.plate_id, copies:Number(by('copies').value),
                                               group:by('request-group').value});
-    quiet(result.message + (result.id ? '（申请编号 ' + result.id + '）' : ''));
-    selected = null; by('selected-file').textContent = '请选择一个文件'; showFiles();
+    quiet(result.message + (result.id ? '（申请编号 ' + result.id + '）' : ''), true);
+    selected = null; setText(by('selected-file'), '请选择一个文件'); updateFileSelection();
   } catch (error) {
     if (error.status === 401) loggedOut('会话已失效，请重新登录'); else quiet(error.message);
   } finally { by('submit').disabled = selected === null; }
 });
-by('refresh').addEventListener('click', refresh);
-by('device-group').addEventListener('change', showDevices);
-by('device-search').addEventListener('input', showDevices);
+by('refresh').addEventListener('click', () => refresh(true));
+by('device-group').addEventListener('change', () => showDevices(true));
+by('device-search').addEventListener('input', () => showDevices(true));
 by('file-search').addEventListener('input', () => {
-  clearTimeout(fileTimer); fileTimer=setTimeout(() => loadFiles(false), 260);
+  clearTimeout(fileTimer); fileTimer=setTimeout(() => loadFiles(false, true), 260);
 });
-by('more-files').addEventListener('click', () => loadFiles(true));
+by('more-files').addEventListener('click', () => loadFiles(true, true));
 setInterval(() => { if (account && !document.hidden) refresh(); }, 30000);
 refresh();
 """
