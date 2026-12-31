@@ -17,7 +17,7 @@ except ImportError:
 from support import Lab
 
 if QtWidgets is not None:
-    from farm import QUEUE, ai_call, ai_tools
+    from farm.legacy_v2 import QUEUE, ai_call, ai_tools
     from farm.ai_queue import tools
     from farm.window import Window
 
@@ -79,12 +79,32 @@ class DirectFarmAITests(unittest.TestCase):
 
     def test_descriptors_offer_writes_and_explicit_clear_targets(self):
         descriptors = {tool["name"]: tool for tool in ai_tools(QUEUE)}
-        for name in ("authorize", "clear_beds", "camera", "control"):
+        for name in ("authorize", "clear_beds", "camera", "control", "remove_device", "share_stop"):
             with self.subTest(tool=name):
                 self.assertEqual(descriptors["queue." + name]["mode"], "write")
         clear = descriptors["queue.clear_beds"]["inputSchema"]
         self.assertEqual(set(clear["properties"]), {"device_ids"})
         self.assertEqual(set(clear["required"]), {"device_ids"})
+
+    def test_dashboard_toggles_only_selected_controls_without_a_second_dialog(self):
+        self.forbid_confirmation()
+        dash = self.window.dashboard
+        self.assertFalse(dash.authorize([]))
+        self.assertTrue(dash.authorize([self.farm.get(self.a)]))
+        self.assertTrue(self.farm.get(self.a)["controllable"])
+        self.assertFalse(self.farm.get(self.b)["controllable"])
+        self.assertTrue(dash.authorize([self.farm.get(self.a)]))
+        self.assertFalse(self.farm.get(self.a)["controllable"])
+        self.assertFalse(self.farm.get(self.b)["controllable"])
+        self.assertEqual(self.lab.calls, 0)
+
+    def test_direct_removal_only_targets_the_named_independent_profile(self):
+        self.forbid_confirmation()
+        with (patch.object(self.farm, "remove_device") as remove,
+              patch("farm.ai_queue._devices", return_value=[{"id": self.a, "bound": "plugin"}])):
+            self.assertEqual(self.invoke("remove_device", device_id=self.a), {"device_id": self.a})
+        remove.assert_called_once_with(self.a)
+        self.assertEqual(self.lab.calls, 0)
 
     def test_authorize_grants_and_revokes_only_the_selected_device(self):
         self.forbid_confirmation()

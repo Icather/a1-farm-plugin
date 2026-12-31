@@ -1,0 +1,15 @@
+{
+  "api": 2,
+  "id": "a1_print_board",
+  "name": "打印看板",
+  "version": "3.0.2",
+  "description": "跨会话查看项目计划、待打印数量、实打进度与收件记录。只记录，不控制设备。",
+  "ui": {
+    "icon": "layers",
+    "order": 10,
+    "prediction": "加入打印计划",
+    "formats": [
+      ".3mf"
+    ]
+  }
+}

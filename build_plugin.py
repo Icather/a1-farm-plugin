@@ -1,4 +1,4 @@
-"""Build two deterministic, source-only plugin packages from reviewed module lists."""
+"""Build the project board from a reviewed allowlist. No device or dispatch modules."""
 
 import ast
 import hashlib
@@ -11,40 +11,10 @@ import zipfile
 
 
 BASE = Path(__file__).resolve().parent
-COMMON = (
-    "__init__",
-    "ai_common",
-    "session",
-    "devices",
-    "engine",
-    "lan",
-    "library",
-    "matching",
-    "reports",
-    "store",
-    "widgets",
-)
-QUEUE_MODULES = COMMON + (
-    "ai_queue",
-    "dispatch_info",
-    "backup",
-    "dashboard",
-    "jobs_ui",
-    "library_ui",
-    "maintenance",
-    "network_ui",
-    "project_board",
-    "queue_summary",
-    "report_ui",
-    "share",
-    "share_ui",
-    "window",
-)
-ORDER_MODULES = COMMON + ("ai_orders", "orders_ui", "order_widgets")
-_PACKAGES = (
-    ("queue", "a1_print_queue", "队列管理", QUEUE_MODULES),
-    ("orders", "a1_print_orders", "打印下单", ORDER_MODULES),
-)
+BOARD_MODULES = ('__init__', 'board_store', 'board_sync', 'board_files', 'board_legacy', 'board_evidence', 'board_api', 'board_ui', 'board_widgets', 'board_dialogs')
+# Kept only for regression checks and rollback, never included in a board package.
+V2_SOURCE_ONLY = ('ai_common', 'ai_orders', 'ai_queue', 'backup', 'dashboard', 'devices', 'dispatch_info', 'engine', 'jobs_ui', 'lan', 'legacy_v2', 'library', 'library_ui', 'maintenance', 'matching', 'network_ui', 'order_widgets', 'orders_ui', 'project_board', 'queue_summary', 'report_ui', 'reports', 'session', 'share', 'share_ui', 'store', 'widgets', 'window')
+_PACKAGES = (("board", "a1_print_board", "打印看板", BOARD_MODULES),)
 _MANIFEST_KEYS = {"api", "id", "name", "version", "description", "ui"}
 _PACKAGE_MAX = 8 * 1024 * 1024
 
@@ -73,9 +43,9 @@ def _load_manifest(stem, key, name, version):
 
 
 def _source_files():
-    expected = set(QUEUE_MODULES) | set(ORDER_MODULES)
+    expected = set(BOARD_MODULES)
     source = BASE / "farm"
-    actual = {path.stem for path in source.glob("*.py")}
+    actual = {path.stem for path in source.glob("*.py")} - set(V2_SOURCE_ONLY)
     if actual != expected:
         missing = "、".join(sorted(expected - actual)) or "无"
         unlisted = "、".join(sorted(actual - expected)) or "无"
@@ -126,7 +96,7 @@ def _write_package(archive, files):
 
 
 def build(output=None):
-    """Return {plugin_id: (package_path, sha256)} for both plugins."""
+    """Return {plugin_id: (package_path, sha256)} for the board."""
     sources, version = _source_files()
     manifests = {key: _load_manifest(stem, key, name, version) for stem, key, name, _ in _PACKAGES}
     output = Path(output) if output is not None else BASE / "dist"

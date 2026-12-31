@@ -602,22 +602,18 @@ def replace_ca(page, args):
     return _defer(page, act)
 
 
-@tools.tool("remove_device", "移除插件独立配对的打印机，存在未结束任务时会被拒绝", {
+@tools.tool("remove_device", "移除指定插件独立配对及其本机凭据，重新使用需重新配对。未结束任务会阻止移除。", {
     "device_id": ID,
-}, ("device_id",), mode="confirm", ui=True)
+}, ("device_id",), mode="write", external=True)
 def remove_device(page, args):
+    if page.locked:
+        raise InputError("本机队列正在维护")
     [device] = _devices(page, [args["device_id"]])
     if device["bound"] != "plugin":
         raise InputError("请在主程序多机管理中维护此设备")
-
-    def act(operation):
-        if not confirm(page, "移除独立设备", f"移除「{device['name']}」及其本机独立配对？", "移除设备", True):
-            operation.set("cancelled")
-            return
-        run(tools, page, "network-page", lambda: page.farm.remove_device(device["id"]),
-            operation=operation, effect=lambda _: _sync_result(page, {"device_id": device["id"]}))
-
-    return _defer(page, act)
+    key = device["id"]
+    return run(tools, page, "network-page", lambda: page.farm.remove_device(key),
+               effect=lambda _: _sync_result(page, {"device_id": key}))
 
 
 @tools.tool("manage_host_devices", "打开主程序多机管理界面", ui=True)
@@ -831,24 +827,22 @@ def share_manage(page, _):
     return {"status": "opened"}
 
 
-@tools.tool("share_stop", "停止当前这个农场会话开启的本机局域网共享", mode="confirm", ui=True)
+@tools.tool("share_stop", "停止当前农场会话的局域网共享并断开成员会话。用 queue.operation 查询结果。",
+            mode="write", external=True)
 def share_stop(page, _):
     if not page.shared_running():
         return {"running": False}
-    service = page.sharing.service
+    if page.locked:
+        raise InputError("本机队列正在维护")
+    sharing = page.sharing
+    service = sharing.service
 
-    def act(operation):
-        if not confirm(page, "停止局域网共享", "此操作将终止成员会话。", "停止共享"):
-            operation.set("cancelled")
-            return
+    def done(_):
+        if page.sharing is sharing and sharing.service is service:
+            sharing._status()
+        return {"running": page.shared_running()}
 
-        def done(_):
-            page.sharing._status()
-            return {"running": page.shared_running()}
-
-        run(tools, page, "ai-stop-share", service.stop, operation=operation, effect=done)
-
-    return _defer(page, act)
+    return run(tools, page, "ai-stop-share", service.stop, effect=done)
 
 
 @tools.tool("backup", "生成本机私有 ZIP 备份，可选包含已入库切片原件", {

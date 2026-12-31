@@ -1,39 +1,26 @@
-"""Local desktop extension. No client or device is opened on import."""
+"""A1 project board. The plugin records intentions and evidence only."""
 
-VERSION = "2.6.1"
-QUEUE = "a1_print_queue"
-ORDERS = "a1_print_orders"
+VERSION = "3.0.2"
+BOARD = "a1_print_board"
 
-
-def _ai_interface(plugin_id):
-    if plugin_id == QUEUE:
-        from . import ai_queue as interface
-    elif plugin_id == ORDERS:
-        from . import ai_orders as interface
-    else:
-        raise ValueError("未知农场插件")
-    return interface
+# Compatibility names for historical source tests. No legacy code ships in this package.
+QUEUE, ORDERS = "a1_print_queue", "a1_print_orders"
 
 
 def ai_tools(plugin_id):
-    return _ai_interface(plugin_id).tools.describe()
+    if plugin_id != BOARD:
+        return []
+    from .board_api import SPECS
+    return list(SPECS.values())
 
 
 def ai_call(page, name, args):
-    context = getattr(page, "context", None)
-    plugin_id = getattr(context, "key", None)
-    return _ai_interface(plugin_id).tools.call(page, name, args)
+    from .board_api import execute
+    return execute(page, name, args)
 
 
 def open_plugin(context):
-    if context.api != 2 or context.key not in (QUEUE, ORDERS):
-        raise ValueError("请使用支持工作区插件的桌面版")
-    from .session import open_page
-
-    if context.key == QUEUE:
-        from .window import Window
-
-        return open_page(context, Window)
-    from .orders_ui import OrderPanel
-
-    return open_page(context, OrderPanel)
+    if context.api != 2 or context.key != BOARD:
+        raise ValueError("请在支持工作区插件的套件中使用打印看板")
+    from .board_ui import Board
+    return Board(context)

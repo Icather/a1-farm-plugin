@@ -19,57 +19,8 @@ except ModuleNotFoundError as error:
     inspect_package = None
 
 
-_COMMON = {
-    "__init__",
-    "ai_common",
-    "session",
-    "devices",
-    "engine",
-    "lan",
-    "library",
-    "matching",
-    "reports",
-    "store",
-    "widgets",
-}
-_MODULES = {
-    "a1_print_queue": _COMMON
-    | {
-        "ai_queue",
-        "dispatch_info",
-        "backup",
-        "dashboard",
-        "jobs_ui",
-        "library_ui",
-        "maintenance",
-        "network_ui",
-        "project_board",
-        "queue_summary",
-        "report_ui",
-        "share",
-        "share_ui",
-        "window",
-    },
-    "a1_print_orders": _COMMON | {"ai_orders", "orders_ui", "order_widgets"},
-}
-_MANIFESTS = {
-    "queue": {
-        "api": 2,
-        "id": "a1_print_queue",
-        "name": "队列管理",
-        "version": "2.6.1",
-        "description": "按设备状态和耗材匹配任务，集中查看进度、清盘提醒与打印记录。",
-        "ui": {"icon": "layers", "order": 10},
-    },
-    "orders": {
-        "api": 2,
-        "id": "a1_print_orders",
-        "name": "打印下单",
-        "version": "2.6.1",
-        "description": "从切片库或预测结果选盘，设置份数、目标设备和打印前校准。",
-        "ui": {"icon": "send", "order": 20, "prediction": "用这盘下单", "formats": [".3mf"]},
-    },
-}
+_MODULES = {"a1_print_board": {'board_evidence', 'board_legacy', '__init__', 'board_dialogs', 'board_widgets', 'board_ui', 'board_sync', 'board_api', 'board_store', 'board_files'}}
+_MANIFESTS = {"board": {'api': 2, 'id': 'a1_print_board', 'name': '打印看板', 'version': '3.0.2', 'description': '跨会话查看项目计划、待打印数量、实打进度与收件记录。只记录，不控制设备。', 'ui': {'icon': 'layers', 'order': 10, 'prediction': '加入打印计划', 'formats': ['.3mf']}}}
 _BY_ID = {manifest["id"]: manifest for manifest in _MANIFESTS.values()}
 
 
@@ -83,7 +34,7 @@ class PackageTests(unittest.TestCase):
         farm = root / "farm"
         farm.mkdir(parents=True)
         for name in set.union(*_MODULES.values()):
-            text = 'VERSION = "2.6.1"\n' if name == "__init__" else f"MODULE = {name!r}\n"
+            text = 'VERSION = "3.0.2"\n' if name == "__init__" else f"MODULE = {name!r}\n"
             (farm / f"{name}.py").write_text(text, encoding="utf-8")
         manifests = root / "manifests"
         manifests.mkdir()
@@ -99,7 +50,7 @@ class PackageTests(unittest.TestCase):
         for key, (path, checksum) in packages.items():
             with self.subTest(plugin=key):
                 manifest = _BY_ID[key]
-                self.assertEqual(path, output / f"{manifest['name']}_v2.6.1.a1plugin")
+                self.assertEqual(path, output / f"{manifest['name']}_v3.0.2.a1plugin")
                 self.assertEqual(checksum, hashlib.sha256(path.read_bytes()).hexdigest())
                 sidecar = path.with_suffix(".sha256")
                 self.assertEqual(sidecar.read_text(encoding="utf-8"), f"{checksum}  {path.name}\n")
@@ -155,13 +106,13 @@ class PackageTests(unittest.TestCase):
                 build_plugin.build(output)
         self.assertFalse(output.exists())
 
-    def test_second_package_failure_leaves_no_half_build(self):
+    def test_package_failure_leaves_no_half_build(self):
         source = self.local_source()
         output = self.work / "失败输出"
         write_package = build_plugin._write_package
 
         def fail_second(archive, files):
-            if archive.name.startswith("打印下单"):
+            if archive.name.startswith("打印看板"):
                 raise ValueError("合成打包故障")
             return write_package(archive, files)
 

@@ -23,7 +23,7 @@ except ModuleNotFoundError as error:
     QT_HOST = False
 else:
     QT_HOST = True
-    from build_plugin import build
+    from build_plugin import _write_package, V2_SOURCE_ONLY
     from support import Lab, package
 
 
@@ -66,7 +66,26 @@ class OrdersUiTests(unittest.TestCase):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
         staged = Path(cls.enterClassContext(TemporaryDirectory())).resolve()
-        cls.packages = {key: (inspect_package(path), digest) for key, (path, digest) in build(staged).items()}
+        # This regression target represents the pre-board pair and never enters a release.
+        repo = Path(__file__).resolve().parents[1]
+        cls.packages = {}
+        for key, stem, display in ((ORDERS, "orders", "打印下单"), (QUEUE, "queue", "队列管理")):
+            old = repo / "dist" / (display + "_v2.6.1.a1plugin")
+            expected = {QUEUE: "7fa8b780a38f034549b96084627b2a54b0d7ed25327e0e6698b8844e02ae9397",
+                        ORDERS: "e170cab6fd06ca9226ffd4d26981f41327ba50d63e59041ce4a7a1d63a1e7b48"}[key]
+            if old.exists():
+                pkg = inspect_package(old)
+                if pkg.digest != expected:
+                    raise AssertionError("历史回归包已变动")
+                cls.packages[key] = (pkg, pkg.digest)
+            else:
+                files = {"plugin.json": (repo / "manifests" / (stem + ".json")).read_bytes()}
+                for mod in V2_SOURCE_ONLY:
+                    name = "__init__" if mod == "legacy_v2" else mod
+                    files[f"plugin/{name}.py"] = (repo / "farm" / (mod + ".py")).read_bytes()
+                path = staged / (stem + ".a1plugin")
+                digest = _write_package(path, files)
+                cls.packages[key] = (inspect_package(path), digest)
         if set(cls.packages) != {ORDERS, QUEUE}:
             raise AssertionError("需要两个真实插件包")
 
@@ -505,9 +524,9 @@ class OrdersUiTests(unittest.TestCase):
         farm = panel.farm
         draft = panel.draft
         queue = self.launch(host, QUEUE)
-        with patch("a1risk.plugin_ui.question", return_value=True) as confirm:
+        with patch("a1risk.plugin_ui.question", return_value=False) as confirm:
             ext.remove(ORDERS)
-            confirm.assert_called_once()
+            confirm.assert_not_called()
         self.assertEqual(ext.registry.keys(), [QUEUE])
         self.assertNotIn(ORDERS, ext.opened)
         self.assertFalse(list(ext.registry.root.glob(ORDERS + ".*.a1plugin")))
@@ -518,8 +537,9 @@ class OrdersUiTests(unittest.TestCase):
         self.assertTrue(farm.library.verify(plate["id"]).is_file())
 
         self.wait_for(queue.can_close)
-        with patch("a1risk.plugin_ui.question", return_value=True):
+        with patch("a1risk.plugin_ui.question", return_value=False) as confirm:
             ext.remove(QUEUE)
+            confirm.assert_not_called()
         self.assertFalse(ext.registry.keys())
         self.assertFalse(ext.services)
         self.assertTrue(farm.store.path.is_file())

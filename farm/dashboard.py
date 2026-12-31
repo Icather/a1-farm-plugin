@@ -592,14 +592,6 @@ class Dashboard(QWidget):
             return False
         if enable is None:
             enable = not all(d["controllable"] for d in devices)
-        if enable and not confirm(
-            self,
-            "开启本次局域网控制",
-            "、".join(d["name"] for d in devices) + "\n\n仅对你有权控制、机端允许第三方控制的设备开启。"
-            "此操作不更改固件和机端模式，不会启动打印。关闭插件后授权失效。",
-            "开启本次控制",
-        ):
-            return False
         self.win.farm.authorize([d["id"] for d in devices], enable)
         self.win.refresh_view()
         return True

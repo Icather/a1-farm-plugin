@@ -11,6 +11,7 @@ __pycache__/
 *.jpg
 *.png
 !docs/设备看板.png
+!docs/打印看板.png
 !docs/插件管理.png
 !docs/打印下单.png
 !docs/队列管理.png
